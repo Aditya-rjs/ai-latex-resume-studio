@@ -1,7 +1,12 @@
 ---
-title: LaTeX Resume Tailor
+title: Ai Latex Resume Studio
+emoji: 📄
+colorFrom: green
+colorTo: blue
 sdk: docker
 app_port: 7860
+pinned: false
+short_description: Tailor your Overleaf LaTeX resume to any Job Description
 ---
 
 # LaTeX Resume Tailor
