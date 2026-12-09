@@ -81,6 +81,7 @@ def test_full_workflow_preserves_base_tex_and_separates_recompile(
 ) -> None:
     app = create_app(_test_settings(tmp_path))
 
+    root_ep = _get_endpoint(app, "/", "GET")
     health_ep = _get_endpoint(app, "/api/health", "GET")
     get_base_ep = _get_endpoint(app, "/api/base-tex", "GET")
     put_base_ep = _get_endpoint(app, "/api/base-tex", "PUT")
@@ -89,7 +90,8 @@ def test_full_workflow_preserves_base_tex_and_separates_recompile(
     tailor_ep = _get_endpoint(app, "/api/tailor", "POST")
     recompile_ep = _get_endpoint(app, "/api/recompile", "POST")
 
-    # 1. Initially base_tex is empty; tailoring must fail with HTTP 400
+    # 1. Root & health check + empty base_tex check
+    assert root_ep()["health"] == "/api/health"
     assert health_ep()["status"] == "ok"
     assert get_base_ep()["has_base_tex"] is False
     with pytest.raises(HTTPException) as exc_info:

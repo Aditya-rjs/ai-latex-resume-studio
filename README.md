@@ -1,3 +1,9 @@
+---
+title: LaTeX Resume Tailor
+sdk: docker
+app_port: 7860
+---
+
 # LaTeX Resume Tailor
 
 A full-stack Overleaf-style web application that tailors a locked base LaTeX resume to any Job Description using Google Gemini (`google-genai`), while enforcing strict AI token-optimization guardrails and local `tectonic` PDF compilation.
@@ -90,3 +96,21 @@ Open `http://localhost:5173`. Vite proxies `/api/*` requests to `http://127.0.0.
 ```powershell
 pytest -v
 ```
+
+## \$0 Free Deployment (Vercel Frontend + Hugging Face Spaces Backend)
+
+### A. Deploy Backend on Hugging Face Spaces (\$0, 16 GB RAM)
+1. Create a new **Space** on [huggingface.co/new-space](https://huggingface.co/new-space) with **SDK: Docker** and **Public** visibility.
+2. Push this repository to your Space's Git URL (`https://huggingface.co/spaces/<hf-user>/<space-name>`), or link/sync it via GitHub Actions.
+3. In **Space Settings → Variables and secrets**, add:
+   - Secret: `GEMINI_API_KEY` = your Gemini API key
+   - Variable: `GEMINI_MODEL` = `gemini-4-hydrogen`
+   - Variable: `CORS_ORIGINS` = `https://your-app.vercel.app` (your Vercel URL after deploying step B)
+4. Your backend API URL will be `https://<hf-user>-<space-name>.hf.space` (check `/api/health`).
+
+### B. Deploy Frontend on Vercel (\$0)
+1. Import `Aditya-rjs/ai-latex-resume-studio` in [vercel.com/new](https://vercel.com/new).
+2. Set **Root Directory** to `frontend` and **Framework Preset** to `Vite`.
+3. Add Environment Variable:
+   - `VITE_API_BASE_URL` = `https://<hf-user>-<space-name>.hf.space`
+4. Deploy and paste your live Vercel URL into `CORS_ORIGINS` on your Hugging Face Space.

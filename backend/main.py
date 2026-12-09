@@ -45,16 +45,21 @@ def create_app(settings_override: Optional[Settings] = None) -> FastAPI:
         description="Token-optimized LaTeX resume tailoring and local Tectonic PDF compilation.",
     )
 
+    allow_origins = list(settings.cors_origins)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=list(settings.cors_origins),
-        allow_credentials=True,
+        allow_origins=allow_origins,
+        allow_credentials="*" not in allow_origins,
         allow_methods=["*"],
         allow_headers=["*"],
     )
 
     app.state.settings = settings
     app.state.storage = storage
+
+    @app.get("/")
+    def root_status() -> dict[str, str]:
+        return {"service": "LaTeX Resume Tailor API", "health": "/api/health"}
 
     @app.get("/api/health")
     def health_check() -> dict[str, Any]:

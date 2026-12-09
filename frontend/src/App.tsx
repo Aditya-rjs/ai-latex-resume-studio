@@ -38,6 +38,26 @@ const FALLBACK_MODELS: ModelOption[] = [
   },
 ];
 
+const LOCAL_BASE_KEY = "lrt_base_tex";
+const LOCAL_WORKING_KEY = "lrt_working_tex";
+const LOCAL_MODEL_KEY = "lrt_selected_model";
+
+function readLocal(key: string): string {
+  try {
+    return window.localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeLocal(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage quota or private-browsing errors
+  }
+}
+
 function decodeBase64ToBytes(b64: string): Uint8Array {
   const binary = atob(b64);
   const bytes = new Uint8Array(binary.length);
@@ -86,42 +106,87 @@ export function App() {
   const workspaceRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+
     const loadInitial = async () => {
-      try {
-        const [health, baseData, workingData] = await Promise.all([
-          fetchHealth(),
-          fetchBaseTex(),
-          fetchWorkingTex(),
-        ]);
+      const maxAttempts = 5;
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        try {
+          if (attempt > 1) {
+            setTailorError(
+              `Waking up backend server (attempt ${attempt}/${maxAttempts})...`
+            );
+          }
 
-        if (health.models.length > 0) {
-          setModels(health.models);
+          const [health, baseData, workingData] = await Promise.all([
+            fetchHealth(),
+            fetchBaseTex(),
+            fetchWorkingTex(),
+          ]);
+          if (cancelled) return;
+
+          setTailorError(null);
+
+          if (health.models.length > 0) {
+            setModels(health.models);
+          }
+          const savedModel = readLocal(LOCAL_MODEL_KEY);
+          const validSaved = health.models.some((m) => m.id === savedModel);
+          setSelectedModel(validSaved ? savedModel : health.default_model);
+          setTectonicAvailable(health.tectonic_available);
+          setGeminiConfigured(health.gemini_configured);
+
+          const cachedLocalBase = readLocal(LOCAL_BASE_KEY);
+          const cachedLocalWorking = readLocal(LOCAL_WORKING_KEY);
+
+          if (baseData.has_base_tex) {
+            setBaseTex(baseData.base_tex);
+            setBaseUpdatedAt(baseData.updated_at);
+            setHasBaseTex(true);
+            writeLocal(LOCAL_BASE_KEY, baseData.base_tex);
+          } else if (cachedLocalBase.trim()) {
+            // Auto-restore base_tex after ephemeral free-tier backend restart
+            const restored = await saveBaseTex(cachedLocalBase);
+            if (cancelled) return;
+            setBaseTex(restored.base_tex);
+            setBaseUpdatedAt(restored.updated_at);
+            setHasBaseTex(restored.has_base_tex);
+          } else {
+            setBaseTex("");
+            setHasBaseTex(false);
+            setBaseModalOpen(true);
+          }
+
+          if (workingData.working_tex.trim()) {
+            setWorkingTex(workingData.working_tex);
+            writeLocal(LOCAL_WORKING_KEY, workingData.working_tex);
+          } else if (cachedLocalWorking.trim()) {
+            setWorkingTex(cachedLocalWorking);
+          } else if (baseData.has_base_tex) {
+            setWorkingTex(baseData.base_tex);
+          } else if (cachedLocalBase.trim()) {
+            setWorkingTex(cachedLocalBase);
+          }
+          return;
+        } catch (err) {
+          if (cancelled) return;
+          if (attempt < maxAttempts) {
+            await new Promise((resolve) => setTimeout(resolve, 3500));
+            continue;
+          }
+          setTailorError(
+            err instanceof Error
+              ? `Failed to connect to backend API: ${err.message}`
+              : "Failed to connect to backend API."
+          );
         }
-        setSelectedModel(health.default_model);
-        setTectonicAvailable(health.tectonic_available);
-        setGeminiConfigured(health.gemini_configured);
-
-        setBaseTex(baseData.base_tex);
-        setBaseUpdatedAt(baseData.updated_at);
-        setHasBaseTex(baseData.has_base_tex);
-
-        if (workingData.working_tex.trim()) {
-          setWorkingTex(workingData.working_tex);
-        } else if (baseData.has_base_tex) {
-          setWorkingTex(baseData.base_tex);
-        } else {
-          setBaseModalOpen(true);
-        }
-      } catch (err) {
-        setTailorError(
-          err instanceof Error
-            ? `Failed to connect to backend API: ${err.message}`
-            : "Failed to connect to backend API."
-        );
       }
     };
 
     void loadInitial();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -185,9 +250,11 @@ export function App() {
       setBaseTex(saved.base_tex);
       setBaseUpdatedAt(saved.updated_at);
       setHasBaseTex(saved.has_base_tex);
+      writeLocal(LOCAL_BASE_KEY, saved.base_tex);
 
       if (!workingTex.trim()) {
         setWorkingTex(saved.base_tex);
+        writeLocal(LOCAL_WORKING_KEY, saved.base_tex);
       }
       setBaseModalOpen(false);
     } catch (err) {
@@ -211,6 +278,7 @@ export function App() {
         modelId: selectedModel,
       });
       setWorkingTex(result.working_tex);
+      writeLocal(LOCAL_WORKING_KEY, result.working_tex);
       setIsDirtySinceCompile(true);
       setLastUsage(result.usage);
       setLastCached(result.cached);
@@ -231,6 +299,7 @@ export function App() {
   const handleResetToBase = () => {
     if (!baseTex) return;
     setWorkingTex(baseTex);
+    writeLocal(LOCAL_WORKING_KEY, baseTex);
     setIsDirtySinceCompile(true);
     void saveWorkingTex(baseTex).catch(() => {
       // Non-fatal if offline; local editor state still reflects baseTex.
@@ -259,7 +328,10 @@ export function App() {
         models={models}
         tectonicAvailable={tectonicAvailable}
         geminiConfigured={geminiConfigured}
-        onModelChange={setSelectedModel}
+        onModelChange={(modelId) => {
+          setSelectedModel(modelId);
+          writeLocal(LOCAL_MODEL_KEY, modelId);
+        }}
         onOpenBaseModal={() => {
           setBaseSaveError(null);
           setBaseModalOpen(true);
@@ -289,6 +361,7 @@ export function App() {
             isDirtySinceCompile={isDirtySinceCompile}
             onChange={(value) => {
               setWorkingTex(value);
+              writeLocal(LOCAL_WORKING_KEY, value);
               setIsDirtySinceCompile(true);
             }}
             onResetToBase={handleResetToBase}
