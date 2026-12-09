@@ -1,0 +1,203 @@
+"""API integration tests covering base_tex lock, tailor caching, and recompile isolation."""
+
+from __future__ import annotations
+
+import base64
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+from backend.compiler import CompileResult
+from backend.config import Settings
+from backend.main import (
+    BaseTexUpdateRequest,
+    RecompileRequest,
+    WorkingTexUpdateRequest,
+    create_app,
+)
+
+
+def _test_settings(tmp_path) -> Settings:
+    return Settings(
+        gemini_api_key="test-key",
+        default_model="gemini-4-hydrogen",
+        thinking_level="low",
+        max_output_tokens=4096,
+        temperature=0.15,
+        jd_max_compacted_chars=6000,
+        database_path=tmp_path / "api_test.db",
+        tectonic_path="tectonic",
+        cors_origins=("http://localhost:5173",),
+    )
+
+
+def _get_endpoint(app, path: str, method: str):
+    for route in app.routes:
+        if getattr(route, "path", None) == path and method in getattr(
+            route, "methods", set()
+        ):
+            return route.endpoint
+    raise AssertionError(f"Route {method} {path} not found")
+
+
+def _run_coro_sync(coro):
+    """Drive a socket-free coroutine synchronously without creating an asyncio socketpair."""
+    try:
+        while True:
+            coro.send(None)
+    except StopIteration as exc:
+        return exc.value
+
+
+class _FakeRequest:
+    def __init__(self, *, json_body=None, form_data=None, content_type="application/json"):
+        self.headers = {"content-type": content_type}
+        self._json_body = json_body
+        self._form_data = form_data
+
+    async def json(self):
+        return self._json_body
+
+    async def form(self):
+        return self._form_data
+
+
+def test_openapi_schema_exposes_all_expected_routes(tmp_path) -> None:
+    app = create_app(_test_settings(tmp_path))
+    schema = app.openapi()
+    paths = schema["paths"]
+    assert "/api/health" in paths
+    assert "/api/base-tex" in paths
+    assert "/api/working-tex" in paths
+    assert "/api/tailor" in paths
+    assert "/api/recompile" in paths
+    assert "get" in paths["/api/base-tex"]
+    assert "put" in paths["/api/base-tex"]
+
+
+def test_full_workflow_preserves_base_tex_and_separates_recompile(
+    monkeypatch, tmp_path
+) -> None:
+    app = create_app(_test_settings(tmp_path))
+
+    health_ep = _get_endpoint(app, "/api/health", "GET")
+    get_base_ep = _get_endpoint(app, "/api/base-tex", "GET")
+    put_base_ep = _get_endpoint(app, "/api/base-tex", "PUT")
+    get_working_ep = _get_endpoint(app, "/api/working-tex", "GET")
+    put_working_ep = _get_endpoint(app, "/api/working-tex", "PUT")
+    tailor_ep = _get_endpoint(app, "/api/tailor", "POST")
+    recompile_ep = _get_endpoint(app, "/api/recompile", "POST")
+
+    # 1. Initially base_tex is empty; tailoring must fail with HTTP 400
+    assert health_ep()["status"] == "ok"
+    assert get_base_ep()["has_base_tex"] is False
+    with pytest.raises(HTTPException) as exc_info:
+        _run_coro_sync(
+            tailor_ep(_FakeRequest(json_body={"jd_text": "Python FastAPI engineer"}))
+        )
+    assert exc_info.value.status_code == 400
+
+    # 2. Save locked base_tex
+    base_tex = "\\documentclass{article}\n\\begin{document}\nOriginal Base\n\\end{document}"
+    saved_base = put_base_ep(BaseTexUpdateRequest(base_tex=base_tex))
+    assert saved_base["has_base_tex"] is True
+
+    # 3. Mock Gemini Interactions client inside tailor_service (zero live network calls)
+    ai_calls = 0
+
+    class FakeInteractions:
+        def create(self, **kwargs):
+            nonlocal ai_calls
+            ai_calls += 1
+            # Verify tailoring ALWAYS receives locked base_tex, never previous tailored text
+            assert "Original Base" in kwargs["input"]
+            assert "Tailored Pass 1" not in kwargs["input"]
+            return SimpleNamespace(
+                output_text=(
+                    "\\documentclass{article}\n\\begin{document}\n"
+                    f"Tailored Pass {ai_calls}\n\\end{{document}}"
+                ),
+                usage=SimpleNamespace(
+                    total_input_tokens=100,
+                    total_output_tokens=50,
+                    total_thought_tokens=10,
+                    total_tokens=160,
+                ),
+            )
+
+    class FakeGenAIClient:
+        def __init__(self, api_key: str):
+            self.interactions = FakeInteractions()
+
+    monkeypatch.setattr("backend.tailor_service.genai.Client", FakeGenAIClient)
+
+    # First tailor call via multipart/form-data simulation -> hits mocked AI
+    data1 = _run_coro_sync(
+        tailor_ep(
+            _FakeRequest(
+                content_type="multipart/form-data",
+                form_data={
+                    "jd_text": "Python FastAPI role\nEqual Opportunity Employer.",
+                    "model_id": "gemini-4-hydrogen",
+                },
+            )
+        )
+    )
+    assert data1["cached"] is False
+    assert data1["usage"]["total_tokens"] == 160
+    assert "Tailored Pass 1" in data1["working_tex"]
+
+    # Second identical tailor call -> SHA-256 cache hit, 0 tokens
+    data2 = _run_coro_sync(
+        tailor_ep(
+            _FakeRequest(
+                content_type="multipart/form-data",
+                form_data={
+                    "jd_text": "Python FastAPI role\nEqual Opportunity Employer.",
+                    "model_id": "gemini-4-hydrogen",
+                },
+            )
+        )
+    )
+    assert data2["cached"] is True
+    assert data2["usage"]["total_tokens"] == 0
+    assert ai_calls == 1
+
+    # New JD + different model -> reads from locked base_tex, not Tailored Pass 1
+    data3 = _run_coro_sync(
+        tailor_ep(
+            _FakeRequest(
+                json_body={
+                    "jd_text": "Kubernetes Platform Engineer",
+                    "model_id": "gemini-3.8-flash",
+                }
+            )
+        )
+    )
+    assert data3["model_id"] == "gemini-3.8-flash"
+    assert ai_calls == 2
+
+    # 4. Working buffer updates and Recompile never call AI and never touch base_tex
+    put_working_ep(WorkingTexUpdateRequest(working_tex="\\documentclass{article}\\begin{document}Edit\\end{document}"))
+    assert "Edit" in get_working_ep()["working_tex"]
+
+    def fake_compile(tex_source: str, tectonic_path: str = "tectonic"):
+        return CompileResult(
+            success=True,
+            pdf_bytes=b"%PDF-1.4\n%ok\n",
+            log="Compiled ok",
+            errors=[],
+            duration_ms=42,
+        )
+
+    monkeypatch.setattr("backend.main.compile_latex_to_pdf", fake_compile)
+    rec_data = recompile_ep(
+        RecompileRequest(
+            working_tex="\\documentclass{article}\\begin{document}Manual Edit\\end{document}"
+        )
+    )
+    assert rec_data["success"] is True
+    assert base64.b64decode(rec_data["pdf_base64"]).startswith(b"%PDF-1.4")
+    assert ai_calls == 2  # Recompile never calls AI.
+    assert get_base_ep()["base_tex"] == base_tex

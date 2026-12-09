@@ -1,0 +1,220 @@
+"""FastAPI application entrypoint for LaTeX Resume Tailor."""
+
+from __future__ import annotations
+
+import base64
+from typing import Any, Optional
+
+from fastapi import FastAPI, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+from .compiler import compile_latex_to_pdf, resolve_tectonic_binary
+from .config import SUPPORTED_MODELS, Settings, get_settings
+from .jd_parser import JDParseError, parse_and_compact_jd
+from .storage import Storage
+from .tailor_service import TailorServiceError, tailor_resume
+
+
+class BaseTexUpdateRequest(BaseModel):
+    """Payload for explicitly updating locked base_tex."""
+
+    base_tex: str = Field(..., min_length=1, description="Base Overleaf LaTeX source.")
+
+
+class WorkingTexUpdateRequest(BaseModel):
+    """Payload for saving the editable working_tex buffer."""
+
+    working_tex: str = Field(..., description="Editable working LaTeX buffer.")
+
+
+class RecompileRequest(BaseModel):
+    """Payload for local Tectonic PDF compilation (zero AI calls)."""
+
+    working_tex: str = Field(..., min_length=1, description="LaTeX buffer to compile.")
+
+
+def create_app(settings_override: Optional[Settings] = None) -> FastAPI:
+    """Create and configure the FastAPI application."""
+    settings = settings_override or get_settings()
+    storage = Storage(settings.database_path)
+
+    app = FastAPI(
+        title="LaTeX Resume Tailor API",
+        version="1.0.0",
+        description="Token-optimized LaTeX resume tailoring and local Tectonic PDF compilation.",
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(settings.cors_origins),
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    app.state.settings = settings
+    app.state.storage = storage
+
+    @app.get("/api/health")
+    def health_check() -> dict[str, Any]:
+        tectonic_bin = resolve_tectonic_binary(settings.tectonic_path)
+        return {
+            "status": "ok",
+            "tectonic_available": tectonic_bin is not None,
+            "tectonic_path": tectonic_bin or settings.tectonic_path,
+            "gemini_configured": bool(settings.gemini_api_key),
+            "default_model": settings.default_model,
+            "models": list(SUPPORTED_MODELS),
+            "cache_stats": storage.get_cache_stats(),
+        }
+
+    @app.get("/api/base-tex")
+    def read_base_tex() -> dict[str, Any]:
+        record = storage.get_base_tex()
+        return {
+            "base_tex": record.base_tex,
+            "updated_at": record.updated_at,
+            "has_base_tex": bool(record.base_tex.strip()),
+        }
+
+    @app.put("/api/base-tex")
+    def update_base_tex(payload: BaseTexUpdateRequest) -> dict[str, Any]:
+        if not payload.base_tex.strip():
+            raise HTTPException(status_code=400, detail="Base LaTeX cannot be empty.")
+        record = storage.save_base_tex(payload.base_tex)
+        return {
+            "base_tex": record.base_tex,
+            "updated_at": record.updated_at,
+            "has_base_tex": True,
+        }
+
+    @app.get("/api/working-tex")
+    def read_working_tex() -> dict[str, Any]:
+        working_tex, updated_at = storage.get_working_tex()
+        return {
+            "working_tex": working_tex,
+            "updated_at": updated_at,
+        }
+
+    @app.put("/api/working-tex")
+    def update_working_tex(payload: WorkingTexUpdateRequest) -> dict[str, Any]:
+        updated_at = storage.save_working_tex(payload.working_tex)
+        return {
+            "working_tex": payload.working_tex,
+            "updated_at": updated_at,
+        }
+
+    @app.post("/api/tailor")
+    async def tailor_endpoint(request: Request) -> dict[str, Any]:
+        base_record = storage.get_base_tex()
+        if not base_record.base_tex.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Base LaTeX is not set. Click 'Update Base LaTeX' and save your Overleaf source first.",
+            )
+
+        content_type = request.headers.get("content-type", "").lower()
+        jd_text: Optional[str] = None
+        model_id: str = settings.default_model
+        file_bytes: Optional[bytes] = None
+        filename: Optional[str] = None
+
+        if (
+            "multipart/form-data" in content_type
+            or "application/x-www-form-urlencoded" in content_type
+        ):
+            form = await request.form()
+            raw_jd = form.get("jd_text")
+            if isinstance(raw_jd, str):
+                jd_text = raw_jd
+            raw_model = form.get("model_id")
+            if isinstance(raw_model, str) and raw_model.strip():
+                model_id = raw_model.strip()
+            upload = form.get("jd_file")
+            if isinstance(upload, UploadFile) or (
+                upload is not None and hasattr(upload, "read")
+            ):
+                filename = getattr(upload, "filename", None)
+                file_bytes = await upload.read()
+        else:
+            try:
+                body = await request.json()
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=400, detail="Invalid JSON or multipart payload."
+                ) from exc
+            if not isinstance(body, dict):
+                raise HTTPException(status_code=400, detail="JSON body must be an object.")
+            jd_text = body.get("jd_text")
+            if isinstance(body.get("model_id"), str) and body["model_id"].strip():
+                model_id = body["model_id"].strip()
+
+        try:
+            compacted = parse_and_compact_jd(
+                jd_text=jd_text,
+                file_bytes=file_bytes,
+                filename=filename,
+                max_chars=settings.jd_max_compacted_chars,
+                storage=storage,
+                api_key=settings.gemini_api_key,
+                image_model_id=model_id,
+            )
+            result = tailor_resume(
+                base_tex=base_record.base_tex,
+                compacted_jd=compacted.text,
+                model_id=model_id,
+                storage=storage,
+                settings=settings,
+            )
+        except JDParseError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except TailorServiceError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        return {
+            "working_tex": result.working_tex,
+            "model_id": result.model_id,
+            "cache_hash": result.cache_hash,
+            "cached": result.cached,
+            "usage": {
+                "input_tokens": result.usage.input_tokens,
+                "output_tokens": result.usage.output_tokens,
+                "thought_tokens": result.usage.thought_tokens,
+                "total_tokens": result.usage.total_tokens,
+            },
+            "jd_stats": {
+                "source_type": compacted.source_type,
+                "original_chars": compacted.original_chars,
+                "compacted_chars": compacted.compacted_chars,
+                "reduction_pct": compacted.reduction_pct,
+                "image_cache_hit": compacted.image_cache_hit,
+            },
+            "compacted_jd": compacted.text,
+        }
+
+    @app.post("/api/recompile")
+    def recompile_endpoint(payload: RecompileRequest) -> dict[str, Any]:
+        # Save working buffer separately; never modifies base_tex and never calls AI.
+        storage.save_working_tex(payload.working_tex)
+        compile_result = compile_latex_to_pdf(
+            payload.working_tex,
+            tectonic_path=settings.tectonic_path,
+        )
+        pdf_b64 = (
+            base64.b64encode(compile_result.pdf_bytes).decode("ascii")
+            if compile_result.pdf_bytes is not None
+            else None
+        )
+        return {
+            "success": compile_result.success,
+            "pdf_base64": pdf_b64,
+            "log": compile_result.log,
+            "errors": compile_result.errors,
+            "duration_ms": compile_result.duration_ms,
+        }
+
+    return app
+
+
+app = create_app()
