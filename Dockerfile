@@ -13,12 +13,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     fontconfig \
+    fonts-dejavu-core \
+    libfontconfig1 \
+    libfreetype6 \
+    libgraphite2-3 \
+    libharfbuzz0b \
+    libssl3 \
+    zlib1g \
+    && fc-cache -f \
     && rm -rf /var/lib/apt/lists/*
 
-# Install static musl Tectonic binary (works on amd64 and arm64 without extra shared libs)
+# Use glibc build on amd64 to avoid musl SIGSEGV (-11) when loading OpenType fonts (e.g. fontawesome5)
 RUN set -eux; \
     case "${TARGETARCH:-amd64}" in \
-      amd64) TECTONIC_ARCH="x86_64-unknown-linux-musl" ;; \
+      amd64) TECTONIC_ARCH="x86_64-unknown-linux-gnu" ;; \
       arm64) TECTONIC_ARCH="aarch64-unknown-linux-musl" ;; \
       *) echo "Unsupported arch: ${TARGETARCH}" && exit 1 ;; \
     esac; \
@@ -40,13 +48,19 @@ USER appuser
 ENV HOME=/home/appuser \
     XDG_CACHE_HOME=/home/appuser/.cache
 
-# Pre-warm common LaTeX resume packages into the Docker image so cold starts compile fast
+# Pre-warm common Overleaf resume packages (including fontawesome5) into the image cache
 RUN printf '%s\n' \
-    '\documentclass[11pt,letterpaper]{article}' \
-    '\usepackage[margin=0.6in]{geometry}' \
+    '\documentclass[a4paper,11pt]{article}' \
+    '\usepackage{url}' \
+    '\usepackage{parskip}' \
+    '\usepackage[usenames,dvipsnames]{xcolor}' \
+    '\usepackage{graphicx}' \
+    '\usepackage[scale=0.9]{geometry}' \
+    '\usepackage[unicode,hidelinks]{hyperref}' \
     '\usepackage{enumitem}' \
-    '\usepackage[hidelinks]{hyperref}' \
-    '\begin{document}Warmup\end{document}' > /tmp/warmup.tex \
+    '\usepackage{titlesec}' \
+    '\usepackage{fontawesome5}' \
+    '\begin{document}Warmup \faGithub\end{document}' > /tmp/warmup.tex \
     && tectonic --outdir /tmp /tmp/warmup.tex \
     && rm -f /tmp/warmup.tex /tmp/warmup.pdf
 
