@@ -109,12 +109,12 @@ export function App() {
     let cancelled = false;
 
     const loadInitial = async () => {
-      const maxAttempts = 5;
+      const maxAttempts = 12;
       for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
         try {
           if (attempt > 1) {
             setTailorError(
-              `Waking up backend server (attempt ${attempt}/${maxAttempts})...`
+              `Waking up backend server (attempt ${attempt}/${maxAttempts}, free-tier cold start can take ~45s)...`
             );
           }
 
@@ -171,7 +171,7 @@ export function App() {
         } catch (err) {
           if (cancelled) return;
           if (attempt < maxAttempts) {
-            await new Promise((resolve) => setTimeout(resolve, 3500));
+            await new Promise((resolve) => setTimeout(resolve, 4000));
             continue;
           }
           setTailorError(
