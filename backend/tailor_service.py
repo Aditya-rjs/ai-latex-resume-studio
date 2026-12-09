@@ -23,7 +23,11 @@ SYSTEM_INSTRUCTION = (
     "3. Use crisp human phrasing (Action + Method/Tool + Impact). Never fabricate "
     "credentials, employers, or unsupported metrics, and avoid cliché buzzwords.\n"
     "4. Escape LaTeX specials (\\%, \\&, \\_, \\$, \\#) and keep all braces and "
-    "environments strictly balanced."
+    "environments strictly balanced.\n"
+    "5. Strict 1-Page Fit: Keep every rewritten bullet concise and within +/-10% of "
+    "the character count of its corresponding bullet in BASE_LATEX, avoiding 1-3 word "
+    "orphan wrap lines so the compiled resume fits on the same single page without "
+    "dropping ATS keywords."
 )
 
 _FENCE_START_RE = re.compile(r"^\s*```(?:latex|tex)?\s*\n?", re.IGNORECASE)

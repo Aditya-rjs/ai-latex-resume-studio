@@ -9,7 +9,12 @@ from fastapi import FastAPI, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from .compiler import compile_latex_to_pdf, resolve_tectonic_binary
+from .compiler import (
+    compile_latex_to_pdf,
+    count_pdf_pages,
+    fit_latex_to_one_page,
+    resolve_tectonic_binary,
+)
 from .config import SUPPORTED_MODELS, Settings, get_settings
 from .jd_parser import JDParseError, parse_and_compact_jd
 from .storage import Storage
@@ -217,6 +222,31 @@ def create_app(settings_override: Optional[Settings] = None) -> FastAPI:
             "log": compile_result.log,
             "errors": compile_result.errors,
             "duration_ms": compile_result.duration_ms,
+            "page_count": count_pdf_pages(compile_result.pdf_bytes),
+        }
+
+    @app.post("/api/fit-one-page")
+    def fit_one_page_endpoint(payload: RecompileRequest) -> dict[str, Any]:
+        # Zero-AI deterministic spacing adjustment so content fits on 1 page without losing keywords.
+        fit_result = fit_latex_to_one_page(
+            payload.working_tex,
+            tectonic_path=settings.tectonic_path,
+        )
+        storage.save_working_tex(fit_result.working_tex)
+        pdf_b64 = (
+            base64.b64encode(fit_result.compile_result.pdf_bytes).decode("ascii")
+            if fit_result.compile_result.pdf_bytes is not None
+            else None
+        )
+        return {
+            "working_tex": fit_result.working_tex,
+            "adjusted": fit_result.adjusted,
+            "page_count": fit_result.page_count,
+            "success": fit_result.compile_result.success,
+            "pdf_base64": pdf_b64,
+            "log": fit_result.compile_result.log,
+            "errors": fit_result.compile_result.errors,
+            "duration_ms": fit_result.compile_result.duration_ms,
         }
 
     return app

@@ -59,4 +59,11 @@ export interface RecompileResponse {
   log: string;
   errors: string[];
   duration_ms: number;
+  page_count?: number;
+}
+
+export interface FitOnePageResponse extends RecompileResponse {
+  working_tex: string;
+  adjusted: boolean;
+  page_count: number;
 }

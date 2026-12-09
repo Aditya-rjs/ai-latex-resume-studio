@@ -1,5 +1,6 @@
 import type {
   BaseTexResponse,
+  FitOnePageResponse,
   HealthResponse,
   RecompileResponse,
   TailorResponse,
@@ -75,6 +76,14 @@ export function tailorResume(params: {
 
 export function recompileWorkingTex(workingTex: string): Promise<RecompileResponse> {
   return requestJson<RecompileResponse>("/api/recompile", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ working_tex: workingTex }),
+  });
+}
+
+export function fitWorkingTexOnePage(workingTex: string): Promise<FitOnePageResponse> {
+  return requestJson<FitOnePageResponse>("/api/fit-one-page", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ working_tex: workingTex }),

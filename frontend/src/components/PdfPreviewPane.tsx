@@ -5,6 +5,7 @@ import {
   Download,
   FileWarning,
   Loader2,
+  Minimize2,
   Play,
   ZoomIn,
   ZoomOut,
@@ -27,6 +28,7 @@ interface PdfPreviewPaneProps {
   consoleOpen: boolean;
   onToggleConsole: () => void;
   onRecompile: () => void;
+  onFitOnePage: () => void;
   onDownloadPdf: () => void;
 }
 
@@ -41,6 +43,7 @@ export function PdfPreviewPane({
   consoleOpen,
   onToggleConsole,
   onRecompile,
+  onFitOnePage,
   onDownloadPdf,
 }: PdfPreviewPaneProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -140,6 +143,17 @@ export function PdfPreviewPane({
           <button
             type="button"
             className="btn btn-sm"
+            disabled={!hasWorkingTex || isCompiling}
+            onClick={onFitOnePage}
+            title="Tighten LaTeX spacing locally to fit on 1 page (0 AI tokens, preserves all keywords)"
+          >
+            <Minimize2 size={14} />
+            Fit 1 Page
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-sm"
             disabled={!pdfBytes || isCompiling}
             onClick={onDownloadPdf}
           >
@@ -148,7 +162,7 @@ export function PdfPreviewPane({
           </button>
 
           {compileSuccess === true && (
-            <span className="pill pill-emerald">
+            <span className={`pill ${pageCount > 1 ? "pill-amber" : "pill-emerald"}`}>
               <CheckCircle2 size={12} />
               Compiled{compileDurationMs !== null ? ` in ${compileDurationMs}ms` : ""}
               {pageCount > 0 ? ` · ${pageCount}p` : ""}

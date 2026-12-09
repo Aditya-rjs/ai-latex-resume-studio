@@ -3,6 +3,7 @@ import {
   fetchBaseTex,
   fetchHealth,
   fetchWorkingTex,
+  fitWorkingTexOnePage,
   recompileWorkingTex,
   saveBaseTex,
   saveWorkingTex,
@@ -242,6 +243,40 @@ export function App() {
     [workingTex]
   );
 
+  const handleFitOnePage = useCallback(
+    async (texOverride?: string) => {
+      const source = texOverride ?? workingTex;
+      if (!source.trim()) return;
+
+      setIsCompiling(true);
+      try {
+        const result = await fitWorkingTexOnePage(source);
+        setWorkingTex(result.working_tex);
+        writeLocal(LOCAL_WORKING_KEY, result.working_tex);
+        setCompileSuccess(result.success);
+        setCompileLog(result.log);
+        setCompileErrors(result.errors);
+        setCompileDurationMs(result.duration_ms);
+        setIsDirtySinceCompile(false);
+
+        if (result.success && result.pdf_base64) {
+          setPdfBytes(decodeBase64ToBytes(result.pdf_base64));
+        } else {
+          setConsoleOpen(true);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "1-page fit failed.";
+        setCompileSuccess(false);
+        setCompileErrors([msg]);
+        setCompileLog(msg);
+        setConsoleOpen(true);
+      } finally {
+        setIsCompiling(false);
+      }
+    },
+    [workingTex]
+  );
+
   const handleSaveBaseTex = async (newBaseTex: string) => {
     setIsSavingBase(true);
     setBaseSaveError(null);
@@ -285,9 +320,9 @@ export function App() {
       setLastJdStats(result.jd_stats);
       setLastCompactedJd(result.compacted_jd);
 
-      // Auto-compile locally with Tectonic (never calls AI) if available
+      // Auto-compile locally and keep tailored output on 1 page without extra AI tokens
       if (tectonicAvailable !== false) {
-        await handleRecompile(result.working_tex);
+        await handleFitOnePage(result.working_tex);
       }
     } catch (err) {
       setTailorError(err instanceof Error ? err.message : "Tailoring failed.");
@@ -390,6 +425,7 @@ export function App() {
           consoleOpen={consoleOpen}
           onToggleConsole={() => setConsoleOpen((prev) => !prev)}
           onRecompile={() => void handleRecompile()}
+          onFitOnePage={() => void handleFitOnePage()}
           onDownloadPdf={handleDownloadPdf}
         />
       </main>

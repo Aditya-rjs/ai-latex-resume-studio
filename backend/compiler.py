@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import io
+import re
 import shutil
 import subprocess
 import tempfile
@@ -9,6 +11,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
+
+from pypdf import PdfReader
 
 
 @dataclass(frozen=True)
@@ -253,3 +257,138 @@ def compile_latex_to_pdf(
             errors=errors,
             duration_ms=elapsed,
         )
+
+
+def count_pdf_pages(pdf_bytes: Optional[bytes]) -> int:
+    """Count pages in compiled PDF bytes using pypdf."""
+    if not pdf_bytes:
+        return 0
+    try:
+        return len(PdfReader(io.BytesIO(pdf_bytes)).pages)
+    except Exception:
+        return 0
+
+
+def _inject_before_begin_document(tex_source: str, snippet: str) -> str:
+    marker = "\\begin{document}"
+    idx = tex_source.find(marker)
+    if idx == -1:
+        return f"{snippet}\n{tex_source}"
+    return f"{tex_source[:idx]}{snippet}\n{tex_source[idx:]}"
+
+
+def _adjust_geometry(tex_source: str, target_scale: float, target_margin: str) -> str:
+    updated = re.sub(
+        r"(\\usepackage\[[^\]]*\bscale=)([0-9.]+)([^\]]*\]\{geometry\})",
+        lambda m: f"{m.group(1)}{max(float(m.group(2)), target_scale):.2f}{m.group(3)}",
+        tex_source,
+    )
+    updated = re.sub(
+        r"(\\usepackage\[[^\]]*\bmargin=)([0-9.]+in)([^\]]*\]\{geometry\})",
+        rf"\g<1>{target_margin}\g<3>",
+        updated,
+    )
+    return updated
+
+
+def _build_one_page_variants(tex_source: str) -> list[str]:
+    """Generate progressive, content-preserving spacing variants to fit 1 page."""
+    has_enumitem = "\\usepackage" in tex_source and "enumitem" in tex_source
+    enum_rule_l1 = "\\setlist[itemize]{noitemsep,topsep=1pt,parsep=0pt}" if has_enumitem else ""
+    enum_rule_l2 = "\\setlist[itemize]{noitemsep,topsep=0pt,parsep=0pt,partopsep=0pt}" if has_enumitem else ""
+
+    v1 = _adjust_geometry(tex_source, 0.93, "0.45in")
+    v1 = _inject_before_begin_document(
+        v1,
+        "\n".join(
+            line
+            for line in (
+                "% Auto-fit level 1 (zero content loss)",
+                "\\setlength{\\parskip}{2pt}",
+                "\\setlength{\\itemsep}{1pt}",
+                enum_rule_l1,
+            )
+            if line
+        ),
+    )
+
+    v2 = _adjust_geometry(tex_source, 0.95, "0.4in")
+    v2 = _inject_before_begin_document(
+        v2,
+        "\n".join(
+            line
+            for line in (
+                "% Auto-fit level 2 (zero content loss)",
+                "\\setlength{\\parskip}{1pt}",
+                "\\setlength{\\itemsep}{0pt}",
+                "\\linespread{0.95}\\selectfont",
+                enum_rule_l2,
+            )
+            if line
+        ),
+    )
+
+    v3 = re.sub(
+        r"(\\documentclass\[[^\]]*\b)11pt([^\]]*\]\{)",
+        r"\g<1>10pt\g<2>",
+        v2,
+        count=1,
+    )
+    v3 = _adjust_geometry(v3, 0.96, "0.35in")
+    v3 = v3.replace("\\linespread{0.95}", "\\linespread{0.92}")
+
+    return [v1, v2, v3]
+
+
+@dataclass(frozen=True)
+class FitOnePageResult:
+    """Result from zero-AI deterministic 1-page layout fitting."""
+
+    working_tex: str
+    compile_result: CompileResult
+    page_count: int
+    adjusted: bool
+
+
+def fit_latex_to_one_page(
+    tex_source: str,
+    tectonic_path: str = "tectonic",
+    timeout_seconds: int = 45,
+) -> FitOnePageResult:
+    """Adjust layout spacing progressively until the compiled PDF fits on 1 page."""
+    baseline = compile_latex_to_pdf(
+        tex_source, tectonic_path=tectonic_path, timeout_seconds=timeout_seconds
+    )
+    base_pages = count_pdf_pages(baseline.pdf_bytes)
+    if not baseline.success or base_pages <= 1:
+        return FitOnePageResult(
+            working_tex=tex_source,
+            compile_result=baseline,
+            page_count=base_pages,
+            adjusted=False,
+        )
+
+    best_tex = tex_source
+    best_compile = baseline
+    best_pages = base_pages
+
+    for candidate in _build_one_page_variants(tex_source):
+        compiled = compile_latex_to_pdf(
+            candidate, tectonic_path=tectonic_path, timeout_seconds=timeout_seconds
+        )
+        if not compiled.success:
+            continue
+        pages = count_pdf_pages(compiled.pdf_bytes)
+        if pages > 0 and pages <= best_pages:
+            best_tex = candidate
+            best_compile = compiled
+            best_pages = pages
+        if pages == 1:
+            break
+
+    return FitOnePageResult(
+        working_tex=best_tex,
+        compile_result=best_compile,
+        page_count=best_pages,
+        adjusted=best_tex != tex_source,
+    )

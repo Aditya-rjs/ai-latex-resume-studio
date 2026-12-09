@@ -21,9 +21,13 @@ def compute_sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+PROMPT_VERSION = "v2"
+
+
 def compute_tailor_hash(base_tex: str, compacted_jd: str, model_id: str) -> str:
     """Compute a collision-resistant SHA-256 cache key for (base_tex, compacted_jd, model_id)."""
     canonical = (
+        f"v:{PROMPT_VERSION}\0"
         f"base:{len(base_tex)}:{base_tex}\0"
         f"jd:{len(compacted_jd)}:{compacted_jd}\0"
         f"model:{model_id}"

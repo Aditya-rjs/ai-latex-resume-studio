@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import subprocess
 
-from backend.compiler import compile_latex_to_pdf, extract_error_lines
+from backend.compiler import (
+    compile_latex_to_pdf,
+    extract_error_lines,
+    fit_latex_to_one_page,
+)
 
 
 def test_extract_error_lines_parses_latex_errors() -> None:
@@ -60,6 +64,41 @@ def test_compile_falls_back_to_pdflatex_when_tectonic_crashes(
     assert res.pdf_bytes is not None
     assert b"%texlive-fallback" in res.pdf_bytes
     assert res.errors == []
+
+
+def test_fit_latex_to_one_page_tightens_spacing_until_single_page(monkeypatch) -> None:
+    from backend.compiler import CompileResult
+
+    calls = 0
+
+    def fake_compile(tex_source: str, tectonic_path: str = "tectonic", timeout_seconds: int = 45):
+        nonlocal calls
+        calls += 1
+        return CompileResult(
+            success=True,
+            pdf_bytes=b"%PDF-1.4\n%mock",
+            log="ok",
+            errors=[],
+            duration_ms=10,
+        )
+
+    def fake_count(pdf_bytes):
+        # First call (baseline) is 2 pages; first spacing variant reduces to 1 page
+        return 2 if calls == 1 else 1
+
+    monkeypatch.setattr("backend.compiler.compile_latex_to_pdf", fake_compile)
+    monkeypatch.setattr("backend.compiler.count_pdf_pages", fake_count)
+
+    tex = (
+        "\\documentclass[a4paper,11pt]{article}\n"
+        "\\usepackage[scale=0.9]{geometry}\n"
+        "\\begin{document}\nHello\n\\end{document}"
+    )
+    fit = fit_latex_to_one_page(tex)
+    assert fit.adjusted is True
+    assert fit.page_count == 1
+    assert "scale=0.93" in fit.working_tex
+    assert "\\setlength{\\parskip}{2pt}" in fit.working_tex
 
 
 def test_compile_success_with_mocked_tectonic(monkeypatch, tmp_path) -> None:
