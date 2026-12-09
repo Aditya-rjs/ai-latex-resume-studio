@@ -113,6 +113,49 @@ def test_image_jd_uses_sha256_cache(tmp_path) -> None:
     assert "PyTorch" in second.text
 
 
+def test_non_selectable_pdf_falls_back_to_cached_gemini_document(
+    monkeypatch, tmp_path
+) -> None:
+    storage = Storage(tmp_path / "db.sqlite")
+    monkeypatch.setattr("backend.jd_parser.extract_text_from_pdf", lambda _: "")
+    calls = 0
+
+    class FakeInteractions:
+        def create(self, **kwargs):
+            nonlocal calls
+            calls += 1
+            assert kwargs["input"][1]["type"] == "document"
+            assert kwargs["input"][1]["mime_type"] == "application/pdf"
+            return SimpleNamespace(
+                output_text="Backend Engineer\n- FastAPI, PostgreSQL, Docker"
+            )
+
+    class FakeClient:
+        def __init__(self, api_key: str):
+            self.interactions = FakeInteractions()
+
+    fake_pdf = b"%PDF-1.4\n%rasterized-print-to-pdf\n"
+    first = parse_and_compact_jd(
+        file_bytes=fake_pdf,
+        filename="1.pdf",
+        storage=storage,
+        api_key="test-key",
+        client_factory=FakeClient,
+    )
+    second = parse_and_compact_jd(
+        file_bytes=fake_pdf,
+        filename="1.pdf",
+        storage=storage,
+        api_key="test-key",
+        client_factory=FakeClient,
+    )
+
+    assert calls == 1
+    assert first.image_cache_hit is False
+    assert second.image_cache_hit is True
+    assert "FastAPI" in second.text
+
+
 def test_unsupported_extension_raises_error(tmp_path) -> None:
     storage = Storage(tmp_path / "db.sqlite")
     with pytest.raises(JDParseError, match="Unsupported JD file type"):

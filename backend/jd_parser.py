@@ -114,7 +114,7 @@ def extract_text_from_txt(raw_bytes: bytes) -> str:
 
 
 def extract_text_from_pdf(raw_bytes: bytes) -> str:
-    """Extract text locally from a PDF JD without spending AI tokens."""
+    """Extract selectable text locally from a PDF JD without spending AI tokens."""
     try:
         reader = PdfReader(io.BytesIO(raw_bytes))
     except Exception as exc:  # pragma: no cover - pypdf wraps varied parse exceptions
@@ -125,12 +125,7 @@ def extract_text_from_pdf(raw_bytes: bytes) -> str:
         extracted = page.extract_text() or ""
         if extracted.strip():
             pages.append(extracted)
-    text = "\n".join(pages).strip()
-    if not text:
-        raise JDParseError(
-            "No selectable text found in PDF. If it is a scanned image PDF, upload a PNG/JPG screenshot or paste the JD text."
-        )
-    return text
+    return "\n".join(pages).strip()
 
 
 def extract_text_from_docx(raw_bytes: bytes) -> str:
@@ -157,17 +152,19 @@ def extract_text_from_docx(raw_bytes: bytes) -> str:
     return text
 
 
-def extract_text_from_image_with_gemini(
+def _extract_jd_via_gemini_media(
+    *,
     raw_bytes: bytes,
+    content_type: str,
     mime_type: str,
     api_key: str,
     model_id: str,
     client_factory: Optional[Callable[[str], genai.Client]] = None,
 ) -> str:
-    """Use Gemini multimodal vision once to extract compact JD requirements from an image."""
+    """Extract compact JD requirements from an image or non-selectable PDF via Gemini."""
     if not api_key:
         raise JDParseError(
-            "GEMINI_API_KEY is required to extract text from JD image uploads."
+            "GEMINI_API_KEY is required to extract text from image or scanned PDF uploads."
         )
 
     client = client_factory(api_key) if client_factory else genai.Client(api_key=api_key)
@@ -175,7 +172,7 @@ def extract_text_from_image_with_gemini(
 
     prompt = (
         "Extract ONLY the job title, required/preferred skills, tools/technologies, "
-        "qualifications, and core responsibilities from this job description image as concise "
+        "qualifications, and core responsibilities from this job description as concise "
         "plain text lines. Omit company bio, perks, benefits, legal disclaimers, and EEO text."
     )
 
@@ -184,7 +181,7 @@ def extract_text_from_image_with_gemini(
             model=model_id,
             input=[
                 {"type": "text", "text": prompt},
-                {"type": "image", "data": encoded, "mime_type": mime_type},
+                {"type": content_type, "data": encoded, "mime_type": mime_type},
             ],
             generation_config={
                 "thinking_level": "low",
@@ -193,12 +190,30 @@ def extract_text_from_image_with_gemini(
             store=False,
         )
     except Exception as exc:
-        raise JDParseError(f"Failed to read JD image via Gemini: {exc}") from exc
+        raise JDParseError(f"Failed to extract JD via Gemini: {exc}") from exc
 
     extracted = (interaction.output_text or "").strip()
     if not extracted:
-        raise JDParseError("Gemini returned empty text for the uploaded JD image.")
+        raise JDParseError("Gemini returned empty text for the uploaded JD file.")
     return extracted
+
+
+def extract_text_from_image_with_gemini(
+    raw_bytes: bytes,
+    mime_type: str,
+    api_key: str,
+    model_id: str,
+    client_factory: Optional[Callable[[str], genai.Client]] = None,
+) -> str:
+    """Use Gemini multimodal vision once to extract compact JD requirements from an image."""
+    return _extract_jd_via_gemini_media(
+        raw_bytes=raw_bytes,
+        content_type="image",
+        mime_type=mime_type,
+        api_key=api_key,
+        model_id=model_id,
+        client_factory=client_factory,
+    )
 
 
 def compact_jd_text(raw_text: str, max_chars: int = 6000) -> tuple[str, int, int, float]:
@@ -272,6 +287,38 @@ def compact_jd_text(raw_text: str, max_chars: int = 6000) -> tuple[str, int, int
     return compacted, original_chars, compacted_chars, reduction_pct
 
 
+def _extract_cached_media_jd(
+    *,
+    file_bytes: bytes,
+    content_type: str,
+    mime_type: str,
+    max_chars: int,
+    storage: Optional[Storage],
+    api_key: str,
+    model_id: str,
+    client_factory: Optional[Callable[[str], genai.Client]],
+) -> tuple[str, bool]:
+    """Check SHA-256 cache before invoking Gemini multimodal extraction on image/PDF."""
+    media_sha = hashlib.sha256(file_bytes).hexdigest()
+    cached = storage.get_cached_image_jd(media_sha) if storage is not None else None
+    if cached is not None:
+        return cached, True
+
+    extracted = _extract_jd_via_gemini_media(
+        raw_bytes=file_bytes,
+        content_type=content_type,
+        mime_type=mime_type,
+        api_key=api_key,
+        model_id=model_id,
+        client_factory=client_factory,
+    )
+    compacted_media, *_ = compact_jd_text(extracted, max_chars=max_chars)
+    final_text = compacted_media or extracted
+    if storage is not None and compacted_media:
+        storage.save_cached_image_jd(media_sha, compacted_media)
+    return final_text, False
+
+
 def parse_and_compact_jd(
     *,
     jd_text: Optional[str] = None,
@@ -301,31 +348,37 @@ def parse_and_compact_jd(
             raw_sections.append(extract_text_from_txt(file_bytes))
         elif ext in PDF_EXTENSIONS:
             source_type = "pdf"
-            raw_sections.append(extract_text_from_pdf(file_bytes))
+            pdf_text = extract_text_from_pdf(file_bytes)
+            if pdf_text:
+                raw_sections.append(pdf_text)
+            else:
+                extracted, image_cache_hit = _extract_cached_media_jd(
+                    file_bytes=file_bytes,
+                    content_type="document",
+                    mime_type="application/pdf",
+                    max_chars=max_chars,
+                    storage=storage,
+                    api_key=api_key,
+                    model_id=image_model_id,
+                    client_factory=client_factory,
+                )
+                raw_sections.append(extracted)
         elif ext in DOCX_EXTENSIONS:
             source_type = "docx"
             raw_sections.append(extract_text_from_docx(file_bytes))
         elif ext in IMAGE_EXTENSIONS:
             source_type = "image"
-            image_sha = hashlib.sha256(file_bytes).hexdigest()
-            cached_image_jd = (
-                storage.get_cached_image_jd(image_sha) if storage is not None else None
+            extracted, image_cache_hit = _extract_cached_media_jd(
+                file_bytes=file_bytes,
+                content_type="image",
+                mime_type=IMAGE_MIME_TYPES[ext],
+                max_chars=max_chars,
+                storage=storage,
+                api_key=api_key,
+                model_id=image_model_id,
+                client_factory=client_factory,
             )
-            if cached_image_jd is not None:
-                image_cache_hit = True
-                raw_sections.append(cached_image_jd)
-            else:
-                extracted = extract_text_from_image_with_gemini(
-                    raw_bytes=file_bytes,
-                    mime_type=IMAGE_MIME_TYPES[ext],
-                    api_key=api_key,
-                    model_id=image_model_id,
-                    client_factory=client_factory,
-                )
-                compacted_img, *_ = compact_jd_text(extracted, max_chars=max_chars)
-                if storage is not None and compacted_img:
-                    storage.save_cached_image_jd(image_sha, compacted_img)
-                raw_sections.append(compacted_img or extracted)
+            raw_sections.append(extracted)
 
     if jd_text and jd_text.strip():
         raw_sections.append(jd_text.strip())
