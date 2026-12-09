@@ -308,7 +308,9 @@ export function App() {
 
   const handleDownloadPdf = () => {
     if (!pdfBytes) return;
-    const blob = new Blob([new Uint8Array(pdfBytes)], { type: "application/pdf" });
+    const buffer = new ArrayBuffer(pdfBytes.byteLength);
+    new Uint8Array(buffer).set(pdfBytes);
+    const blob = new Blob([buffer], { type: "application/pdf" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
