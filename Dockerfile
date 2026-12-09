@@ -2,13 +2,14 @@
 FROM python:3.13-slim
 
 ARG TARGETARCH
-ARG TECTONIC_VERSION=0.16.9
+ARG TECTONIC_VERSION=0.15.0
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=7860 \
     DATABASE_PATH=/app/data/resume_tailor.db
 
+# Install TeX Live (pdflatex/xelatex + fontawesome5/resume packages) alongside Tectonic runtime deps
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
@@ -20,20 +21,26 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libharfbuzz0b \
     libssl3 \
     zlib1g \
+    texlive-latex-base \
+    texlive-latex-recommended \
+    texlive-latex-extra \
+    texlive-fonts-recommended \
+    texlive-fonts-extra \
+    texlive-xetex \
     && fc-cache -f \
     && rm -rf /var/lib/apt/lists/*
 
-# Use glibc build on amd64 to avoid musl SIGSEGV (-11) when loading OpenType fonts (e.g. fontawesome5)
 RUN set -eux; \
     case "${TARGETARCH:-amd64}" in \
-      amd64) TECTONIC_ARCH="x86_64-unknown-linux-gnu" ;; \
+      amd64) TECTONIC_ARCH="x86_64-unknown-linux-musl" ;; \
       arm64) TECTONIC_ARCH="aarch64-unknown-linux-musl" ;; \
       *) echo "Unsupported arch: ${TARGETARCH}" && exit 1 ;; \
     esac; \
     curl -fsSL "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic@${TECTONIC_VERSION}/tectonic-${TECTONIC_VERSION}-${TECTONIC_ARCH}.tar.gz" \
       | tar -xz -C /usr/local/bin; \
     chmod +x /usr/local/bin/tectonic; \
-    tectonic --version
+    tectonic --version; \
+    pdflatex --version | head -n 2
 
 RUN useradd -m -u 1000 appuser
 WORKDIR /app
@@ -48,7 +55,7 @@ USER appuser
 ENV HOME=/home/appuser \
     XDG_CACHE_HOME=/home/appuser/.cache
 
-# Pre-warm common Overleaf resume packages (including fontawesome5) into the image cache
+# Pre-warm Tectonic core packages and verify pdflatex compiles fontawesome5 cleanly at build time
 RUN printf '%s\n' \
     '\documentclass[a4paper,11pt]{article}' \
     '\usepackage{url}' \
@@ -58,11 +65,22 @@ RUN printf '%s\n' \
     '\usepackage[scale=0.9]{geometry}' \
     '\usepackage[unicode,hidelinks]{hyperref}' \
     '\usepackage{enumitem}' \
-    '\usepackage{titlesec}' \
+    '\begin{document}Warmup\end{document}' > /tmp/warmup_tectonic.tex \
+    && tectonic --outdir /tmp /tmp/warmup_tectonic.tex \
+    && rm -f /tmp/warmup_tectonic.tex /tmp/warmup_tectonic.pdf \
+    && printf '%s\n' \
+    '\documentclass[a4paper,11pt]{article}' \
+    '\usepackage{url}' \
+    '\usepackage{parskip}' \
+    '\RequirePackage{color}' \
+    '\RequirePackage{graphicx}' \
+    '\usepackage[usenames,dvipsnames]{xcolor}' \
+    '\usepackage[scale=0.9]{geometry}' \
+    '\usepackage[unicode,hidelinks]{hyperref}' \
     '\usepackage{fontawesome5}' \
-    '\begin{document}Warmup \faGithub\end{document}' > /tmp/warmup.tex \
-    && tectonic --outdir /tmp /tmp/warmup.tex \
-    && rm -f /tmp/warmup.tex /tmp/warmup.pdf
+    '\begin{document}Warmup \faGithub\end{document}' > /tmp/warmup_texlive.tex \
+    && pdflatex -interaction=nonstopmode -halt-on-error -output-directory /tmp /tmp/warmup_texlive.tex \
+    && rm -f /tmp/warmup_texlive.*
 
 EXPOSE 7860
 
