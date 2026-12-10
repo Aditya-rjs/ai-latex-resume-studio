@@ -97,8 +97,8 @@ def test_fit_latex_to_one_page_tightens_spacing_until_single_page(monkeypatch) -
     fit = fit_latex_to_one_page(tex)
     assert fit.adjusted is True
     assert fit.page_count == 1
-    assert "scale=0.93" in fit.working_tex
-    assert "\\setlength{\\parskip}{2pt}" in fit.working_tex
+    assert "scale=0.935" in fit.working_tex
+    assert "\\raggedbottom" in fit.working_tex
 
 
 def test_compile_success_with_mocked_tectonic(monkeypatch, tmp_path) -> None:

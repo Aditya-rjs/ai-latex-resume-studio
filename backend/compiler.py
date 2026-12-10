@@ -269,18 +269,37 @@ def count_pdf_pages(pdf_bytes: Optional[bytes]) -> int:
         return 0
 
 
-def _inject_before_begin_document(tex_source: str, snippet: str) -> str:
+_AUTO_FIT_BLOCK_RE = re.compile(
+    r"% Auto-fit start[\s\S]*?% Auto-fit end\n?",
+    re.MULTILINE,
+)
+
+
+def _strip_auto_fit_block(tex_source: str) -> str:
+    """Remove any previously injected auto-fit spacing block before re-fitting."""
+    cleaned = _AUTO_FIT_BLOCK_RE.sub("", tex_source)
+    # Also clean legacy v1 auto-fit blocks if present in an older working_tex
+    cleaned = re.sub(
+        r"% Auto-fit level \d+ \(zero content loss\)\n(?:\\(?:setlength|linespread|setlist)[^\n]*\n)+",
+        "",
+        cleaned,
+    )
+    return cleaned
+
+
+def _inject_before_begin_document(tex_source: str, lines: list[str]) -> str:
+    block = "\n".join(["% Auto-fit start", *lines, "% Auto-fit end"])
     marker = "\\begin{document}"
     idx = tex_source.find(marker)
     if idx == -1:
-        return f"{snippet}\n{tex_source}"
-    return f"{tex_source[:idx]}{snippet}\n{tex_source[idx:]}"
+        return f"{block}\n{tex_source}"
+    return f"{tex_source[:idx]}{block}\n{tex_source[idx:]}"
 
 
 def _adjust_geometry(tex_source: str, target_scale: float, target_margin: str) -> str:
     updated = re.sub(
         r"(\\usepackage\[[^\]]*\bscale=)([0-9.]+)([^\]]*\]\{geometry\})",
-        lambda m: f"{m.group(1)}{max(float(m.group(2)), target_scale):.2f}{m.group(3)}",
+        lambda m: f"{m.group(1)}{max(float(m.group(2)), target_scale):.3f}".rstrip("0").rstrip(".") + m.group(3),
         tex_source,
     )
     updated = re.sub(
@@ -292,52 +311,51 @@ def _adjust_geometry(tex_source: str, target_scale: float, target_margin: str) -
 
 
 def _build_one_page_variants(tex_source: str) -> list[str]:
-    """Generate progressive, content-preserving spacing variants to fit 1 page."""
-    has_enumitem = "\\usepackage" in tex_source and "enumitem" in tex_source
-    enum_rule_l1 = "\\setlist[itemize]{noitemsep,topsep=1pt,parsep=0pt}" if has_enumitem else ""
-    enum_rule_l2 = "\\setlist[itemize]{noitemsep,topsep=0pt,parsep=0pt,partopsep=0pt}" if has_enumitem else ""
+    """Generate progressive, uniform-spacing variants to fit 1 page without uneven gaps."""
+    clean_tex = _strip_auto_fit_block(tex_source)
+    has_enumitem = "\\usepackage" in clean_tex and "enumitem" in clean_tex
 
-    v1 = _adjust_geometry(tex_source, 0.93, "0.45in")
-    v1 = _inject_before_begin_document(
-        v1,
-        "\n".join(
-            line
-            for line in (
-                "% Auto-fit level 1 (zero content loss)",
-                "\\setlength{\\parskip}{2pt}",
-                "\\setlength{\\itemsep}{1pt}",
-                enum_rule_l1,
-            )
-            if line
-        ),
-    )
+    # Level 1: Expand geometry area slightly + \raggedbottom so original spacing ratios stay identical.
+    v1 = _adjust_geometry(clean_tex, 0.935, "0.45in")
+    v1 = _inject_before_begin_document(v1, ["\\raggedbottom"])
 
-    v2 = _adjust_geometry(tex_source, 0.95, "0.4in")
-    v2 = _inject_before_begin_document(
-        v2,
-        "\n".join(
-            line
-            for line in (
-                "% Auto-fit level 2 (zero content loss)",
-                "\\setlength{\\parskip}{1pt}",
-                "\\setlength{\\itemsep}{0pt}",
-                "\\linespread{0.95}\\selectfont",
-                enum_rule_l2,
-            )
-            if line
-        ),
-    )
-
-    v3 = re.sub(
+    # Level 2: Wider geometry + uniform 10pt body font (keeps heading/bullet gaps proportional).
+    v2 = re.sub(
         r"(\\documentclass\[[^\]]*\b)11pt([^\]]*\]\{)",
         r"\g<1>10pt\g<2>",
-        v2,
+        _adjust_geometry(clean_tex, 0.94, "0.42in"),
         count=1,
     )
-    v3 = _adjust_geometry(v3, 0.96, "0.35in")
-    v3 = v3.replace("\\linespread{0.95}", "\\linespread{0.92}")
+    v2 = _inject_before_begin_document(v2, ["\\raggedbottom"])
 
-    return [v1, v2, v3]
+    # Level 3: Balanced list/section spacing with consistent topsep/itemsep/partopsep.
+    enum_l3 = (
+        "\\setlist[itemize]{itemsep=1.5pt,topsep=2pt,parsep=0pt,partopsep=0pt}"
+        if has_enumitem
+        else ""
+    )
+    l3_lines = [
+        "\\raggedbottom",
+        "\\setlength{\\parskip}{3pt}",
+        "\\setlength{\\itemsep}{1.5pt}",
+        "\\setlength{\\topsep}{2pt}",
+        "\\setlength{\\partopsep}{0pt}",
+    ]
+    if enum_l3:
+        l3_lines.append(enum_l3)
+    v3 = _adjust_geometry(clean_tex, 0.95, "0.4in")
+    v3 = _inject_before_begin_document(v3, l3_lines)
+
+    # Level 4: Compact fallback (10pt + scale 0.955 + balanced spacing) for dense resumes.
+    v4 = re.sub(
+        r"(\\documentclass\[[^\]]*\b)11pt([^\]]*\]\{)",
+        r"\g<1>10pt\g<2>",
+        _adjust_geometry(clean_tex, 0.955, "0.38in"),
+        count=1,
+    )
+    v4 = _inject_before_begin_document(v4, [*l3_lines, "\\linespread{0.97}\\selectfont"])
+
+    return [v1, v2, v3, v4]
 
 
 @dataclass(frozen=True)
@@ -355,24 +373,25 @@ def fit_latex_to_one_page(
     tectonic_path: str = "tectonic",
     timeout_seconds: int = 45,
 ) -> FitOnePageResult:
-    """Adjust layout spacing progressively until the compiled PDF fits on 1 page."""
+    """Adjust layout proportionally until the compiled PDF fits cleanly on 1 page."""
+    clean_tex = _strip_auto_fit_block(tex_source)
     baseline = compile_latex_to_pdf(
-        tex_source, tectonic_path=tectonic_path, timeout_seconds=timeout_seconds
+        clean_tex, tectonic_path=tectonic_path, timeout_seconds=timeout_seconds
     )
     base_pages = count_pdf_pages(baseline.pdf_bytes)
     if not baseline.success or base_pages <= 1:
         return FitOnePageResult(
-            working_tex=tex_source,
+            working_tex=clean_tex,
             compile_result=baseline,
             page_count=base_pages,
-            adjusted=False,
+            adjusted=clean_tex != tex_source,
         )
 
-    best_tex = tex_source
+    best_tex = clean_tex
     best_compile = baseline
     best_pages = base_pages
 
-    for candidate in _build_one_page_variants(tex_source):
+    for candidate in _build_one_page_variants(clean_tex):
         compiled = compile_latex_to_pdf(
             candidate, tectonic_path=tectonic_path, timeout_seconds=timeout_seconds
         )
