@@ -166,12 +166,12 @@ export function LatexEditorPane({
       </div>
 
       <div className="monaco-wrap">
-        {isTailoring && (
+        {isTailoring && !showDiff && (
           <div className="ai-scan-overlay" aria-live="polite">
             <div className="ai-scan-beam" />
             <div className="ai-scan-hud">
-              <Sparkles size={15} color="#22d3ee" className="spin" />
-              <span>AI is tailoring LaTeX bullets &amp; ATS keywords...</span>
+              <Sparkles size={14} color="#22d3ee" className="spin" />
+              <span>AI is tailoring live...</span>
             </div>
           </div>
         )}

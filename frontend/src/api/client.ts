@@ -74,6 +74,80 @@ export function tailorResume(params: {
   });
 }
 
+type StreamEvent =
+  | { type: "stage"; stage: "compacting" | "ai" }
+  | { type: "delta"; partial_tex: string }
+  | ({ type: "done" } & TailorResponse)
+  | { type: "error"; detail: string };
+
+export async function tailorResumeStream(params: {
+  jdText: string;
+  jdFile: File | null;
+  modelId: string;
+  onStage?: (stage: "compacting" | "ai") => void;
+  onDelta?: (partialTex: string) => void;
+}): Promise<TailorResponse> {
+  const formData = new FormData();
+  if (params.jdText.trim()) {
+    formData.append("jd_text", params.jdText);
+  }
+  if (params.jdFile) {
+    formData.append("jd_file", params.jdFile);
+  }
+  formData.append("model_id", params.modelId);
+
+  const response = await fetch(`${API_BASE}/api/tailor-stream`, {
+    method: "POST",
+    body: formData,
+  });
+
+  if (!response.ok || !response.body) {
+    let message = `Request failed with status ${response.status}`;
+    try {
+      const payload = (await response.json()) as { detail?: string };
+      if (payload.detail) message = payload.detail;
+    } catch {
+      // Ignore non-JSON body
+    }
+    throw new Error(message);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let finalResult: TailorResponse | null = null;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    let nlIdx = buffer.indexOf("\n");
+    while (nlIdx !== -1) {
+      const line = buffer.slice(0, nlIdx).trim();
+      buffer = buffer.slice(nlIdx + 1);
+      if (line) {
+        const event = JSON.parse(line) as StreamEvent;
+        if (event.type === "stage") {
+          params.onStage?.(event.stage);
+        } else if (event.type === "delta") {
+          params.onDelta?.(event.partial_tex);
+        } else if (event.type === "error") {
+          throw new Error(event.detail);
+        } else if (event.type === "done") {
+          finalResult = event;
+        }
+      }
+      nlIdx = buffer.indexOf("\n");
+    }
+  }
+
+  if (!finalResult) {
+    throw new Error("Tailoring stream ended unexpectedly before completion.");
+  }
+  return finalResult;
+}
+
 export function recompileWorkingTex(workingTex: string): Promise<RecompileResponse> {
   return requestJson<RecompileResponse>("/api/recompile", {
     method: "POST",

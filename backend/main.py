@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import base64
-from typing import Any, Optional
+import json
+from typing import Any, Iterator, Optional
 
 from fastapi import FastAPI, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .compiler import (
@@ -18,7 +20,7 @@ from .compiler import (
 from .config import SUPPORTED_MODELS, Settings, get_settings
 from .jd_parser import JDParseError, parse_and_compact_jd
 from .storage import Storage
-from .tailor_service import TailorServiceError, tailor_resume
+from .tailor_service import TailorServiceError, tailor_resume, tailor_resume_stream
 
 
 class BaseTexUpdateRequest(BaseModel):
@@ -115,8 +117,9 @@ def create_app(settings_override: Optional[Settings] = None) -> FastAPI:
             "updated_at": updated_at,
         }
 
-    @app.post("/api/tailor")
-    async def tailor_endpoint(request: Request) -> dict[str, Any]:
+    async def _extract_tailor_inputs(
+        request: Request,
+    ) -> tuple[str, Optional[str], str, Optional[bytes], Optional[str]]:
         base_record = storage.get_base_tex()
         if not base_record.base_tex.strip():
             raise HTTPException(
@@ -160,6 +163,14 @@ def create_app(settings_override: Optional[Settings] = None) -> FastAPI:
             if isinstance(body.get("model_id"), str) and body["model_id"].strip():
                 model_id = body["model_id"].strip()
 
+        return base_record.base_tex, jd_text, model_id, file_bytes, filename
+
+    @app.post("/api/tailor")
+    async def tailor_endpoint(request: Request) -> dict[str, Any]:
+        base_tex, jd_text, model_id, file_bytes, filename = await _extract_tailor_inputs(
+            request
+        )
+
         try:
             compacted = parse_and_compact_jd(
                 jd_text=jd_text,
@@ -171,7 +182,7 @@ def create_app(settings_override: Optional[Settings] = None) -> FastAPI:
                 image_model_id=model_id,
             )
             result = tailor_resume(
-                base_tex=base_record.base_tex,
+                base_tex=base_tex,
                 compacted_jd=compacted.text,
                 model_id=model_id,
                 storage=storage,
@@ -202,6 +213,76 @@ def create_app(settings_override: Optional[Settings] = None) -> FastAPI:
             },
             "compacted_jd": compacted.text,
         }
+
+    @app.post("/api/tailor-stream")
+    async def tailor_stream_endpoint(request: Request) -> StreamingResponse:
+        base_tex, jd_text, model_id, file_bytes, filename = await _extract_tailor_inputs(
+            request
+        )
+
+        def event_stream() -> Iterator[bytes]:
+            def emit(payload: dict[str, Any]) -> bytes:
+                return (json.dumps(payload) + "\n").encode("utf-8")
+
+            try:
+                yield emit({"type": "stage", "stage": "compacting"})
+                compacted = parse_and_compact_jd(
+                    jd_text=jd_text,
+                    file_bytes=file_bytes,
+                    filename=filename,
+                    max_chars=settings.jd_max_compacted_chars,
+                    storage=storage,
+                    api_key=settings.gemini_api_key,
+                    image_model_id=model_id,
+                )
+                yield emit({"type": "stage", "stage": "ai"})
+
+                for event in tailor_resume_stream(
+                    base_tex=base_tex,
+                    compacted_jd=compacted.text,
+                    model_id=model_id,
+                    storage=storage,
+                    settings=settings,
+                ):
+                    if event.event_type == "delta":
+                        yield emit(
+                            {"type": "delta", "partial_tex": event.partial_tex}
+                        )
+                    elif event.event_type == "done" and event.result is not None:
+                        res = event.result
+                        yield emit(
+                            {
+                                "type": "done",
+                                "working_tex": res.working_tex,
+                                "model_id": res.model_id,
+                                "cache_hash": res.cache_hash,
+                                "cached": res.cached,
+                                "usage": {
+                                    "input_tokens": res.usage.input_tokens,
+                                    "output_tokens": res.usage.output_tokens,
+                                    "thought_tokens": res.usage.thought_tokens,
+                                    "total_tokens": res.usage.total_tokens,
+                                },
+                                "jd_stats": {
+                                    "source_type": compacted.source_type,
+                                    "original_chars": compacted.original_chars,
+                                    "compacted_chars": compacted.compacted_chars,
+                                    "reduction_pct": compacted.reduction_pct,
+                                    "image_cache_hit": compacted.image_cache_hit,
+                                },
+                                "compacted_jd": compacted.text,
+                            }
+                        )
+            except (JDParseError, TailorServiceError) as exc:
+                yield emit({"type": "error", "detail": str(exc)})
+            except Exception as exc:
+                yield emit({"type": "error", "detail": f"Tailoring failed: {exc}"})
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="application/x-ndjson",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.post("/api/recompile")
     def recompile_endpoint(payload: RecompileRequest) -> dict[str, Any]:

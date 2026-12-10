@@ -6,7 +6,11 @@ from types import SimpleNamespace
 
 from backend.config import Settings
 from backend.storage import Storage
-from backend.tailor_service import clean_latex_response, tailor_resume
+from backend.tailor_service import (
+    clean_latex_response,
+    tailor_resume,
+    tailor_resume_stream,
+)
 
 
 def _make_settings(tmp_path, api_key: str = "fake-key") -> Settings:
@@ -90,3 +94,62 @@ def test_tailor_resume_caches_by_hash_and_saves_tokens(tmp_path) -> None:
     assert second.working_tex == first.working_tex
     # Locked base_tex remains untouched
     assert storage.get_base_tex().base_tex == base_tex
+
+
+def test_tailor_resume_stream_preserves_preamble_and_streams_deltas(tmp_path) -> None:
+    settings = _make_settings(tmp_path)
+    storage = Storage(settings.database_path)
+    base_tex = (
+        "\\documentclass{article}\n\\usepackage{fontawesome5}\n"
+        "\\begin{document}\nPython Dev\n\\end{document}"
+    )
+
+    class FakeInteractions:
+        def create(self, **kwargs):
+            assert kwargs["stream"] is True
+            # Immutable preamble should NOT be sent to AI
+            assert "\\usepackage{fontawesome5}" not in kwargs["input"]
+            return iter(
+                [
+                    SimpleNamespace(
+                        event_type="step.delta",
+                        delta=SimpleNamespace(type="text", text="\\begin{document}\n"),
+                    ),
+                    SimpleNamespace(
+                        event_type="step.delta",
+                        delta=SimpleNamespace(type="text", text="FastAPI Dev\n\\end{document}"),
+                    ),
+                    SimpleNamespace(
+                        event_type="interaction.completed",
+                        interaction=SimpleNamespace(
+                            usage=SimpleNamespace(
+                                total_input_tokens=80,
+                                total_output_tokens=30,
+                                total_thought_tokens=5,
+                                total_tokens=115,
+                            )
+                        ),
+                    ),
+                ]
+            )
+
+    class FakeClient:
+        def __init__(self, api_key: str):
+            self.interactions = FakeInteractions()
+
+    events = list(
+        tailor_resume_stream(
+            base_tex=base_tex,
+            compacted_jd="Need FastAPI",
+            model_id="gemini-4-hydrogen",
+            storage=storage,
+            settings=settings,
+            client_factory=FakeClient,
+        )
+    )
+    assert [e.event_type for e in events] == ["delta", "delta", "done"]
+    final = events[-1].result
+    assert final is not None
+    assert "\\usepackage{fontawesome5}" in final.working_tex
+    assert "FastAPI Dev" in final.working_tex
+    assert final.usage.total_tokens == 115

@@ -127,6 +127,14 @@ def _should_fallback_to_texlive(returncode: int, log_text: str) -> bool:
     return "cannot be found" in lower or ".sty` not found" in lower or "not found" in lower
 
 
+def _should_prefer_texlive_directly(tex_source: str) -> bool:
+    """Bypass Tectonic when packages known to crash Tectonic (e.g. fontawesome5) are used."""
+    return (
+        "\\usepackage{fontawesome5}" in tex_source
+        or "\\usepackage{fontawesome}" in tex_source
+    ) and resolve_texlive_binary(tex_source) is not None
+
+
 def compile_latex_to_pdf(
     tex_source: str,
     tectonic_path: str = "tectonic",
@@ -145,6 +153,7 @@ def compile_latex_to_pdf(
         )
 
     binary = resolve_tectonic_binary(tectonic_path)
+    prefer_texlive = _should_prefer_texlive_directly(tex_source)
 
     with tempfile.TemporaryDirectory(prefix="latex_tailor_") as tmpdir:
         tmp_path = Path(tmpdir)
@@ -152,7 +161,7 @@ def compile_latex_to_pdf(
         pdf_file = tmp_path / "resume.pdf"
         tex_file.write_text(tex_source, encoding="utf-8")
 
-        if binary is None:
+        if binary is None or prefer_texlive:
             fallback = _run_texlive_fallback(
                 tmp_path, tex_file, pdf_file, tex_source, timeout_seconds
             )

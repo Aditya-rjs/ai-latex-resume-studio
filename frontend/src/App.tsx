@@ -7,7 +7,7 @@ import {
   recompileWorkingTex,
   saveBaseTex,
   saveWorkingTex,
-  tailorResume,
+  tailorResumeStream,
 } from "./api/client";
 import { BaseLatexModal } from "./components/BaseLatexModal";
 import { JdInputPanel, type TailorStage } from "./components/JdInputPanel";
@@ -355,18 +355,26 @@ export function App() {
     setIsTailoring(true);
     setTailorStage("compacting");
     setTailorError(null);
-
-    const stageTimer = window.setTimeout(() => {
-      setTailorStage((prev) => (prev === "compacting" ? "ai" : prev));
-    }, 350);
+    let streamedLive = false;
 
     try {
-      const result = await tailorResume({
+      const result = await tailorResumeStream({
         jdText,
         jdFile,
         modelId: selectedModel,
+        onStage: (stage) => {
+          setTailorStage(stage);
+        },
+        onDelta: (partialTex) => {
+          streamedLive = true;
+          setWorkingTex(partialTex);
+          const liveChanged = computeChangedLineNumbers(baseTex, partialTex);
+          setAiChangedLines(liveChanged);
+          setActiveRevealLine(
+            liveChanged.length > 0 ? liveChanged[liveChanged.length - 1] : null
+          );
+        },
       });
-      window.clearTimeout(stageTimer);
 
       let finalTex = result.working_tex;
       setWorkingTex(finalTex);
@@ -386,12 +394,17 @@ export function App() {
         }
       }
 
-      animateChangedLines(computeChangedLineNumbers(baseTex, finalTex));
+      const finalChanged = computeChangedLineNumbers(baseTex, finalTex);
+      if (streamedLive) {
+        setActiveRevealLine(null);
+        setAiChangedLines(finalChanged);
+      } else {
+        // Cache hit: replay smooth cascade highlight animation across changed lines
+        animateChangedLines(finalChanged);
+      }
     } catch (err) {
-      window.clearTimeout(stageTimer);
       setTailorError(err instanceof Error ? err.message : "Tailoring failed.");
     } finally {
-      window.clearTimeout(stageTimer);
       setTailorStage(null);
       setIsTailoring(false);
     }

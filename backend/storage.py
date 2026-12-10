@@ -21,7 +21,7 @@ def compute_sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-PROMPT_VERSION = "v2"
+PROMPT_VERSION = "v3"
 
 
 def compute_tailor_hash(base_tex: str, compacted_jd: str, model_id: str) -> str:
