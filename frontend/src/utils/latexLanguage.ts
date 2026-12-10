@@ -12,7 +12,10 @@ export function registerLatexLanguage(monaco: Monaco): void {
       root: [
         [/%.*$/, "comment"],
         [/\\(?:begin|end)\{[^}]+\}/, "keyword"],
-        [/\\(?:section|subsection|subsubsection|documentclass|usepackage|textbf|textit|href|item)\b/, "keyword"],
+        [
+          /\\(?:section|subsection|subsubsection|documentclass|usepackage|RequirePackage|textbf|textit|href|item|resumeSection)\b/,
+          "keyword",
+        ],
         [/\\[a-zA-Z@]+/, "tag"],
         [/\\./, "string.escape"],
         [/\$\$[\s\S]*?\$\$/, "number"],
@@ -28,15 +31,20 @@ export function registerLatexLanguage(monaco: Monaco): void {
     rules: [
       { token: "comment", foreground: "64748b", fontStyle: "italic" },
       { token: "keyword", foreground: "34d399", fontStyle: "bold" },
-      { token: "tag", foreground: "60a5fa" },
+      { token: "tag", foreground: "7dd3fc" },
+      { token: "string.escape", foreground: "f472b6" },
       { token: "number", foreground: "fbbf24" },
       { token: "delimiter.bracket", foreground: "c084fc" },
     ],
     colors: {
-      "editor.background": "#0b1120",
-      "editor.lineHighlightBackground": "#162033",
+      "editor.background": "#090f1e",
+      "editor.lineHighlightBackground": "#131e36",
+      "editor.selectionBackground": "#1e3a5f",
       "editorLineNumber.foreground": "#475569",
-      "editorLineNumber.activeForeground": "#94a3b8",
+      "editorLineNumber.activeForeground": "#34d399",
+      "editorGutter.background": "#090f1e",
+      "diffEditor.insertedTextBackground": "#10b98126",
+      "diffEditor.removedTextBackground": "#f43f5e24",
     },
   });
 }

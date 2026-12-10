@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import Editor, { type OnMount } from "@monaco-editor/react";
+import Editor, { type BeforeMount } from "@monaco-editor/react";
 import { FileCode2, Lock, Save, Upload, X } from "lucide-react";
 import { registerLatexLanguage, STARTER_BASE_LATEX } from "../utils/latexLanguage";
 
@@ -31,7 +31,7 @@ export function BaseLatexModal({
 
   if (!isOpen) return null;
 
-  const handleMount: OnMount = (_editor, monaco) => {
+  const handleBeforeMount: BeforeMount = (monaco) => {
     registerLatexLanguage(monaco);
   };
 
@@ -107,7 +107,7 @@ export function BaseLatexModal({
             language="latex"
             theme="tailor-dark"
             value={draft}
-            onMount={handleMount}
+            beforeMount={handleBeforeMount}
             onChange={(value) => setDraft(value ?? "")}
             options={{
               minimap: { enabled: false },

@@ -10,11 +10,12 @@ import {
   tailorResume,
 } from "./api/client";
 import { BaseLatexModal } from "./components/BaseLatexModal";
-import { JdInputPanel } from "./components/JdInputPanel";
+import { JdInputPanel, type TailorStage } from "./components/JdInputPanel";
 import { LatexEditorPane } from "./components/LatexEditorPane";
 import { PdfPreviewPane } from "./components/PdfPreviewPane";
 import { TopBar } from "./components/TopBar";
 import type { JdStats, ModelOption, TokenUsage } from "./types/api";
+import { computeChangedLineNumbers } from "./utils/lineDiff";
 
 const FALLBACK_MODELS: ModelOption[] = [
   {
@@ -88,7 +89,11 @@ export function App() {
   const [jdText, setJdText] = useState("");
   const [jdFile, setJdFile] = useState<File | null>(null);
   const [isTailoring, setIsTailoring] = useState(false);
+  const [tailorStage, setTailorStage] = useState<TailorStage>(null);
   const [tailorError, setTailorError] = useState<string | null>(null);
+  const [aiChangedLines, setAiChangedLines] = useState<number[]>([]);
+  const [activeRevealLine, setActiveRevealLine] = useState<number | null>(null);
+  const revealTimersRef = useRef<number[]>([]);
   const [lastUsage, setLastUsage] = useState<TokenUsage | null>(null);
   const [lastCached, setLastCached] = useState<boolean | null>(null);
   const [lastJdStats, setLastJdStats] = useState<JdStats | null>(null);
@@ -244,9 +249,9 @@ export function App() {
   );
 
   const handleFitOnePage = useCallback(
-    async (texOverride?: string) => {
+    async (texOverride?: string): Promise<string | null> => {
       const source = texOverride ?? workingTex;
-      if (!source.trim()) return;
+      if (!source.trim()) return null;
 
       setIsCompiling(true);
       try {
@@ -264,12 +269,14 @@ export function App() {
         } else {
           setConsoleOpen(true);
         }
+        return result.working_tex;
       } catch (err) {
         const msg = err instanceof Error ? err.message : "1-page fit failed.";
         setCompileSuccess(false);
         setCompileErrors([msg]);
         setCompileLog(msg);
         setConsoleOpen(true);
+        return null;
       } finally {
         setIsCompiling(false);
       }
@@ -299,21 +306,71 @@ export function App() {
     }
   };
 
+  const clearRevealAnimation = useCallback(() => {
+    for (const id of revealTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    revealTimersRef.current = [];
+    setActiveRevealLine(null);
+  }, []);
+
+  useEffect(() => () => clearRevealAnimation(), [clearRevealAnimation]);
+
+  const animateChangedLines = useCallback(
+    (changedLines: number[]) => {
+      clearRevealAnimation();
+      if (changedLines.length === 0) {
+        setAiChangedLines([]);
+        return;
+      }
+
+      setAiChangedLines([]);
+      const maxAnimate = Math.min(changedLines.length, 32);
+      const stepMs = Math.max(24, Math.min(55, Math.floor(1300 / maxAnimate)));
+
+      for (let idx = 0; idx < maxAnimate; idx += 1) {
+        const timerId = window.setTimeout(() => {
+          const line = changedLines[idx];
+          setAiChangedLines(changedLines.slice(0, idx + 1));
+          setActiveRevealLine(line);
+        }, idx * stepMs);
+        revealTimersRef.current.push(timerId);
+      }
+
+      const finalTimerId = window.setTimeout(() => {
+        setAiChangedLines(changedLines);
+        setActiveRevealLine(null);
+      }, maxAnimate * stepMs + 280);
+      revealTimersRef.current.push(finalTimerId);
+    },
+    [clearRevealAnimation]
+  );
+
   const handleTailor = async () => {
     if (!hasBaseTex) {
       setBaseModalOpen(true);
       return;
     }
+    clearRevealAnimation();
     setIsTailoring(true);
+    setTailorStage("compacting");
     setTailorError(null);
+
+    const stageTimer = window.setTimeout(() => {
+      setTailorStage((prev) => (prev === "compacting" ? "ai" : prev));
+    }, 350);
+
     try {
       const result = await tailorResume({
         jdText,
         jdFile,
         modelId: selectedModel,
       });
-      setWorkingTex(result.working_tex);
-      writeLocal(LOCAL_WORKING_KEY, result.working_tex);
+      window.clearTimeout(stageTimer);
+
+      let finalTex = result.working_tex;
+      setWorkingTex(finalTex);
+      writeLocal(LOCAL_WORKING_KEY, finalTex);
       setIsDirtySinceCompile(true);
       setLastUsage(result.usage);
       setLastCached(result.cached);
@@ -322,17 +379,28 @@ export function App() {
 
       // Auto-compile locally and keep tailored output on 1 page without extra AI tokens
       if (tectonicAvailable !== false) {
-        await handleFitOnePage(result.working_tex);
+        setTailorStage("compiling");
+        const fitted = await handleFitOnePage(finalTex);
+        if (fitted) {
+          finalTex = fitted;
+        }
       }
+
+      animateChangedLines(computeChangedLineNumbers(baseTex, finalTex));
     } catch (err) {
+      window.clearTimeout(stageTimer);
       setTailorError(err instanceof Error ? err.message : "Tailoring failed.");
     } finally {
+      window.clearTimeout(stageTimer);
+      setTailorStage(null);
       setIsTailoring(false);
     }
   };
 
   const handleResetToBase = () => {
     if (!baseTex) return;
+    clearRevealAnimation();
+    setAiChangedLines([]);
     setWorkingTex(baseTex);
     writeLocal(LOCAL_WORKING_KEY, baseTex);
     setIsDirtySinceCompile(true);
@@ -382,6 +450,7 @@ export function App() {
             jdFile={jdFile}
             hasBaseTex={hasBaseTex}
             isTailoring={isTailoring}
+            tailorStage={tailorStage}
             tailorError={tailorError}
             lastUsage={lastUsage}
             lastCached={lastCached}
@@ -393,15 +462,23 @@ export function App() {
           />
 
           <LatexEditorPane
+            baseTex={baseTex}
             workingTex={workingTex}
             hasBaseTex={hasBaseTex}
             isDirtySinceCompile={isDirtySinceCompile}
+            isTailoring={isTailoring}
+            aiChangedLines={aiChangedLines}
+            activeRevealLine={activeRevealLine}
             onChange={(value) => {
               setWorkingTex(value);
               writeLocal(LOCAL_WORKING_KEY, value);
               setIsDirtySinceCompile(true);
             }}
             onResetToBase={handleResetToBase}
+            onClearHighlights={() => {
+              clearRevealAnimation();
+              setAiChangedLines([]);
+            }}
             onRecompileShortcut={() => void handleRecompile()}
           />
         </div>

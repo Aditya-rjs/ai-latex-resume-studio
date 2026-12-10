@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import {
+  Check,
   ChevronDown,
   ChevronUp,
   FileText,
@@ -11,11 +12,14 @@ import {
 } from "lucide-react";
 import type { JdStats, TokenUsage } from "../types/api";
 
+export type TailorStage = "compacting" | "ai" | "compiling" | null;
+
 interface JdInputPanelProps {
   jdText: string;
   jdFile: File | null;
   hasBaseTex: boolean;
   isTailoring: boolean;
+  tailorStage: TailorStage;
   tailorError: string | null;
   lastUsage: TokenUsage | null;
   lastCached: boolean | null;
@@ -33,6 +37,7 @@ export function JdInputPanel({
   jdFile,
   hasBaseTex,
   isTailoring,
+  tailorStage,
   tailorError,
   lastUsage,
   lastCached,
@@ -111,11 +116,11 @@ export function JdInputPanel({
           }}
         />
         <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-          <Upload size={15} color="#94a3b8" style={{ flexShrink: 0 }} />
+          <Upload size={15} color="#22d3ee" style={{ flexShrink: 0 }} />
           <span
             style={{
               fontSize: 12.5,
-              color: jdFile ? "#f1f5f9" : "#94a3b8",
+              color: jdFile ? "#f8fafc" : "#94a3b8",
               overflow: "hidden",
               textOverflow: "ellipsis",
               whiteSpace: "nowrap",
@@ -148,6 +153,45 @@ export function JdInputPanel({
         onChange={(event) => onJdTextChange(event.target.value)}
       />
 
+      {tailorStage && (
+        <div className="pipeline-stepper" aria-live="polite">
+          <span
+            className={`step-chip ${
+              tailorStage === "compacting" ? "active" : "done"
+            }`}
+          >
+            {tailorStage === "compacting" ? (
+              <span className="pulse-dot" />
+            ) : (
+              <Check size={12} />
+            )}
+            1. Compact JD
+          </span>
+          <span style={{ color: "#475569" }}>→</span>
+          <span
+            className={`step-chip ${
+              tailorStage === "ai"
+                ? "active"
+                : tailorStage === "compiling"
+                  ? "done"
+                  : ""
+            }`}
+          >
+            {tailorStage === "ai" ? (
+              <span className="pulse-dot" />
+            ) : tailorStage === "compiling" ? (
+              <Check size={12} />
+            ) : null}
+            2. AI Tailor
+          </span>
+          <span style={{ color: "#475569" }}>→</span>
+          <span className={`step-chip ${tailorStage === "compiling" ? "active" : ""}`}>
+            {tailorStage === "compiling" && <span className="pulse-dot" />}
+            3. Fit 1-Page PDF
+          </span>
+        </div>
+      )}
+
       {tailorError && (
         <div
           className="alert-banner alert-error"
@@ -160,7 +204,7 @@ export function JdInputPanel({
       {(lastJdStats || lastUsage) && (
         <div className="telemetry-strip">
           {lastCached !== null && (
-            <span className={`pill ${lastCached ? "pill-emerald" : "pill-amber"}`}>
+            <span className={`pill ${lastCached ? "pill-emerald" : "pill-cyan"}`}>
               <Zap size={12} />
               {lastCached
                 ? "SHA-256 Cache Hit · 0 AI Tokens"
@@ -195,9 +239,9 @@ export function JdInputPanel({
             maxHeight: 120,
             overflow: "auto",
             padding: 8,
-            borderRadius: 6,
-            background: "#020617",
-            border: "1px solid #1e293b",
+            borderRadius: 8,
+            background: "#050914",
+            border: "1px solid rgba(148, 163, 184, 0.16)",
             fontSize: 11,
             lineHeight: 1.45,
             whiteSpace: "pre-wrap",

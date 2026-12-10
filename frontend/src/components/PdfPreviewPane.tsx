@@ -142,7 +142,7 @@ export function PdfPreviewPane({
 
           <button
             type="button"
-            className="btn btn-sm"
+            className={`btn btn-sm ${pageCount > 1 ? "btn-glow-amber" : ""}`}
             disabled={!hasWorkingTex || isCompiling}
             onClick={onFitOnePage}
             title="Tighten LaTeX spacing locally to fit on 1 page (0 AI tokens, preserves all keywords)"
@@ -207,6 +207,23 @@ export function PdfPreviewPane({
           </div>
         )}
 
+        {isCompiling && (
+          <div className="pdf-shimmer-card" aria-live="polite">
+            <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#a5b4fc", fontSize: 13, fontWeight: 600 }}>
+              <Loader2 size={15} className="spin" />
+              Compiling LaTeX → 1-Page PDF...
+            </div>
+            <div className="shimmer-bar" style={{ width: "42%", height: 18, marginTop: 6 }} />
+            <div className="shimmer-bar" style={{ width: "70%" }} />
+            <div className="shimmer-bar" style={{ width: "92%", marginTop: 12 }} />
+            <div className="shimmer-bar" style={{ width: "86%" }} />
+            <div className="shimmer-bar" style={{ width: "78%" }} />
+            <div className="shimmer-bar" style={{ width: "90%", marginTop: 14 }} />
+            <div className="shimmer-bar" style={{ width: "82%" }} />
+            <div className="shimmer-bar" style={{ width: "68%" }} />
+          </div>
+        )}
+
         {!pdfBytes && !isCompiling && (
           <div className="pdf-empty">
             <Play size={28} color="#6366f1" />
@@ -224,7 +241,7 @@ export function PdfPreviewPane({
         <div
           ref={containerRef}
           style={{
-            display: pdfBytes ? "flex" : "none",
+            display: pdfBytes && !isCompiling ? "flex" : "none",
             flexDirection: "column",
             alignItems: "center",
             gap: 16,
