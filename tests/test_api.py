@@ -88,7 +88,7 @@ def test_tailor_stream_returns_sse_headers_and_events(monkeypatch, tmp_path) -> 
 
     class FakeInteractions:
         def create(self, **kwargs):
-            assert kwargs["timeout"] == 30.0
+            assert kwargs["timeout"] == 45.0
             assert kwargs["stream"] is True
             return iter(
                 [

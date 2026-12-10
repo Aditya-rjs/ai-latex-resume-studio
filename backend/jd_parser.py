@@ -176,6 +176,8 @@ def _extract_jd_via_gemini_media(
         "plain text lines. Omit company bio, perks, benefits, legal disclaimers, and EEO text."
     )
 
+    thinking = "minimal" if "flash-lite" in model_id else "low"
+
     try:
         interaction = client.interactions.create(
             model=model_id,
@@ -184,11 +186,11 @@ def _extract_jd_via_gemini_media(
                 {"type": content_type, "data": encoded, "mime_type": mime_type},
             ],
             generation_config={
-                "thinking_level": "low",
+                "thinking_level": thinking,
                 "max_output_tokens": 2048,
             },
             store=False,
-            timeout=30.0,
+            timeout=45.0,
         )
     except Exception as exc:
         raise JDParseError(f"Failed to extract JD via Gemini: {exc}") from exc
@@ -328,7 +330,7 @@ def parse_and_compact_jd(
     max_chars: int = 6000,
     storage: Optional[Storage] = None,
     api_key: str = "",
-    image_model_id: str = "gemini-4-hydrogen",
+    image_model_id: str = "gemini-3.5-flash-lite",
     client_factory: Optional[Callable[[str], genai.Client]] = None,
 ) -> CompactedJD:
     """Ingest raw text or uploaded JD file and return a token-compacted representation."""

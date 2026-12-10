@@ -10,7 +10,7 @@ import type {
 const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, "") ?? "";
 const DEFAULT_TIMEOUT_MS = 30_000;
 const COMPILE_TIMEOUT_MS = 60_000;
-const STREAM_IDLE_TIMEOUT_MS = 45_000;
+const STREAM_IDLE_TIMEOUT_MS = 75_000;
 
 async function fetchWithTimeout(
   url: string,

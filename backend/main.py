@@ -65,7 +65,6 @@ def _iter_tailor_sse_events(
             max_chars=settings.jd_max_compacted_chars,
             storage=storage,
             api_key=settings.gemini_api_key,
-            image_model_id=model_id,
         )
         yield emit({"type": "stage", "stage": "ai"})
 
@@ -247,7 +246,6 @@ def create_app(settings_override: Optional[Settings] = None) -> FastAPI:
                 max_chars=settings.jd_max_compacted_chars,
                 storage=storage,
                 api_key=settings.gemini_api_key,
-                image_model_id=model_id,
             )
             result = tailor_resume(
                 base_tex=base_tex,
