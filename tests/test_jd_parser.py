@@ -124,6 +124,7 @@ def test_non_selectable_pdf_falls_back_to_cached_gemini_document(
         def create(self, **kwargs):
             nonlocal calls
             calls += 1
+            assert kwargs["timeout"] == 30.0
             assert kwargs["input"][1]["type"] == "document"
             assert kwargs["input"][1]["mime_type"] == "application/pdf"
             return SimpleNamespace(

@@ -86,6 +86,7 @@ def test_tailor_resume_caches_by_hash_and_saves_tokens(tmp_path) -> None:
     assert first.usage.total_tokens == 215
     assert "FastAPI Python Dev" in first.working_tex
     assert captured_configs[0]["store"] is False
+    assert captured_configs[0]["timeout"] == 30.0
     assert captured_configs[0]["generation_config"]["thinking_level"] == "low"
     assert "temperature" not in captured_configs[0]["generation_config"]
 

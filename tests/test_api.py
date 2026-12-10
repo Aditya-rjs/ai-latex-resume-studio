@@ -71,9 +71,82 @@ def test_openapi_schema_exposes_all_expected_routes(tmp_path) -> None:
     assert "/api/base-tex" in paths
     assert "/api/working-tex" in paths
     assert "/api/tailor" in paths
+    assert "/api/tailor-stream" in paths
     assert "/api/recompile" in paths
+    assert "/api/fit-one-page" in paths
     assert "get" in paths["/api/base-tex"]
     assert "put" in paths["/api/base-tex"]
+
+
+def test_tailor_stream_returns_sse_headers_and_events(monkeypatch, tmp_path) -> None:
+    app = create_app(_test_settings(tmp_path))
+    put_base_ep = _get_endpoint(app, "/api/base-tex", "PUT")
+    stream_ep = _get_endpoint(app, "/api/tailor-stream", "POST")
+
+    base_tex = "\\documentclass{article}\n\\begin{document}\nBase\n\\end{document}"
+    put_base_ep(BaseTexUpdateRequest(base_tex=base_tex))
+
+    class FakeInteractions:
+        def create(self, **kwargs):
+            assert kwargs["timeout"] == 30.0
+            assert kwargs["stream"] is True
+            return iter(
+                [
+                    SimpleNamespace(
+                        event_type="step.delta",
+                        delta=SimpleNamespace(type="text", text="\\begin{document}\nTailored\n\\end{document}"),
+                    ),
+                    SimpleNamespace(
+                        event_type="interaction.completed",
+                        interaction=SimpleNamespace(
+                            usage=SimpleNamespace(
+                                total_input_tokens=40,
+                                total_output_tokens=20,
+                                total_thought_tokens=0,
+                                total_tokens=60,
+                            )
+                        ),
+                    ),
+                ]
+            )
+
+    class FakeGenAIClient:
+        def __init__(self, api_key: str):
+            self.interactions = FakeInteractions()
+
+    monkeypatch.setattr("backend.tailor_service.genai.Client", FakeGenAIClient)
+
+    resp = _run_coro_sync(
+        stream_ep(
+            _FakeRequest(
+                json_body={"jd_text": "Python FastAPI engineer", "model_id": "gemini-4-hydrogen"}
+            )
+        )
+    )
+    assert resp.media_type == "text/event-stream"
+    assert resp.headers["cache-control"] == "no-cache"
+    assert resp.headers["connection"] == "keep-alive"
+    assert resp.headers["x-accel-buffering"] == "no"
+
+    from backend.main import _iter_tailor_sse_events
+
+    chunks = [
+        chunk.decode("utf-8")
+        for chunk in _iter_tailor_sse_events(
+            base_tex=base_tex,
+            jd_text="Python FastAPI engineer",
+            file_bytes=None,
+            filename=None,
+            model_id="gemini-4-hydrogen",
+            storage=app.state.storage,
+            settings=app.state.settings,
+        )
+    ]
+    joined = "".join(chunks)
+    assert "data: " in joined
+    assert '"type": "stage"' in joined
+    assert '"type": "delta"' in joined
+    assert '"type": "done"' in joined
 
 
 def test_full_workflow_preserves_base_tex_and_separates_recompile(

@@ -41,6 +41,74 @@ class RecompileRequest(BaseModel):
     working_tex: str = Field(..., min_length=1, description="LaTeX buffer to compile.")
 
 
+def _iter_tailor_sse_events(
+    *,
+    base_tex: str,
+    jd_text: Optional[str],
+    file_bytes: Optional[bytes],
+    filename: Optional[str],
+    model_id: str,
+    storage: Storage,
+    settings: Settings,
+) -> Iterator[bytes]:
+    """Yield SSE-formatted byte chunks for /api/tailor-stream."""
+
+    def emit(payload: dict[str, Any]) -> bytes:
+        return f"data: {json.dumps(payload)}\n\n".encode("utf-8")
+
+    try:
+        yield emit({"type": "stage", "stage": "compacting"})
+        compacted = parse_and_compact_jd(
+            jd_text=jd_text,
+            file_bytes=file_bytes,
+            filename=filename,
+            max_chars=settings.jd_max_compacted_chars,
+            storage=storage,
+            api_key=settings.gemini_api_key,
+            image_model_id=model_id,
+        )
+        yield emit({"type": "stage", "stage": "ai"})
+
+        for event in tailor_resume_stream(
+            base_tex=base_tex,
+            compacted_jd=compacted.text,
+            model_id=model_id,
+            storage=storage,
+            settings=settings,
+        ):
+            if event.event_type == "delta":
+                yield emit({"type": "delta", "partial_tex": event.partial_tex})
+            elif event.event_type == "done" and event.result is not None:
+                res = event.result
+                yield emit(
+                    {
+                        "type": "done",
+                        "working_tex": res.working_tex,
+                        "model_id": res.model_id,
+                        "cache_hash": res.cache_hash,
+                        "cached": res.cached,
+                        "usage": {
+                            "input_tokens": res.usage.input_tokens,
+                            "output_tokens": res.usage.output_tokens,
+                            "thought_tokens": res.usage.thought_tokens,
+                            "total_tokens": res.usage.total_tokens,
+                        },
+                        "jd_stats": {
+                            "source_type": compacted.source_type,
+                            "original_chars": compacted.original_chars,
+                            "compacted_chars": compacted.compacted_chars,
+                            "reduction_pct": compacted.reduction_pct,
+                            "image_cache_hit": compacted.image_cache_hit,
+                        },
+                        "compacted_jd": compacted.text,
+                    }
+                )
+    except (JDParseError, TailorServiceError) as exc:
+        yield emit({"type": "error", "detail": str(exc)})
+    except Exception as exc:
+        yield emit({"type": "error", "detail": f"Tailoring failed: {exc}"})
+
+
 def create_app(settings_override: Optional[Settings] = None) -> FastAPI:
     """Create and configure the FastAPI application."""
     settings = settings_override or get_settings()
@@ -220,68 +288,22 @@ def create_app(settings_override: Optional[Settings] = None) -> FastAPI:
             request
         )
 
-        def event_stream() -> Iterator[bytes]:
-            def emit(payload: dict[str, Any]) -> bytes:
-                return (json.dumps(payload) + "\n").encode("utf-8")
-
-            try:
-                yield emit({"type": "stage", "stage": "compacting"})
-                compacted = parse_and_compact_jd(
-                    jd_text=jd_text,
-                    file_bytes=file_bytes,
-                    filename=filename,
-                    max_chars=settings.jd_max_compacted_chars,
-                    storage=storage,
-                    api_key=settings.gemini_api_key,
-                    image_model_id=model_id,
-                )
-                yield emit({"type": "stage", "stage": "ai"})
-
-                for event in tailor_resume_stream(
-                    base_tex=base_tex,
-                    compacted_jd=compacted.text,
-                    model_id=model_id,
-                    storage=storage,
-                    settings=settings,
-                ):
-                    if event.event_type == "delta":
-                        yield emit(
-                            {"type": "delta", "partial_tex": event.partial_tex}
-                        )
-                    elif event.event_type == "done" and event.result is not None:
-                        res = event.result
-                        yield emit(
-                            {
-                                "type": "done",
-                                "working_tex": res.working_tex,
-                                "model_id": res.model_id,
-                                "cache_hash": res.cache_hash,
-                                "cached": res.cached,
-                                "usage": {
-                                    "input_tokens": res.usage.input_tokens,
-                                    "output_tokens": res.usage.output_tokens,
-                                    "thought_tokens": res.usage.thought_tokens,
-                                    "total_tokens": res.usage.total_tokens,
-                                },
-                                "jd_stats": {
-                                    "source_type": compacted.source_type,
-                                    "original_chars": compacted.original_chars,
-                                    "compacted_chars": compacted.compacted_chars,
-                                    "reduction_pct": compacted.reduction_pct,
-                                    "image_cache_hit": compacted.image_cache_hit,
-                                },
-                                "compacted_jd": compacted.text,
-                            }
-                        )
-            except (JDParseError, TailorServiceError) as exc:
-                yield emit({"type": "error", "detail": str(exc)})
-            except Exception as exc:
-                yield emit({"type": "error", "detail": f"Tailoring failed: {exc}"})
-
         return StreamingResponse(
-            event_stream(),
-            media_type="application/x-ndjson",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            _iter_tailor_sse_events(
+                base_tex=base_tex,
+                jd_text=jd_text,
+                file_bytes=file_bytes,
+                filename=filename,
+                model_id=model_id,
+                storage=storage,
+                settings=settings,
+            ),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
         )
 
     @app.post("/api/recompile")

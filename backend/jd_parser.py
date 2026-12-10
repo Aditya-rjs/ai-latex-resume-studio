@@ -188,6 +188,7 @@ def _extract_jd_via_gemini_media(
                 "max_output_tokens": 2048,
             },
             store=False,
+            timeout=30.0,
         )
     except Exception as exc:
         raise JDParseError(f"Failed to extract JD via Gemini: {exc}") from exc

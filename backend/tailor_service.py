@@ -234,6 +234,7 @@ def tailor_resume(
             input=user_prompt,
             generation_config=_build_generation_config(selected_model, settings),
             store=False,
+            timeout=30.0,
         )
     except Exception as exc:
         raise TailorServiceError(f"Gemini API call failed: {exc}") from exc
@@ -304,6 +305,7 @@ def tailor_resume_stream(
             generation_config=_build_generation_config(selected_model, settings),
             store=False,
             stream=True,
+            timeout=30.0,
         )
         for event in stream:
             ev_type = getattr(event, "event_type", None)
