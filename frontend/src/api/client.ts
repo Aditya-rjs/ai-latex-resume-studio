@@ -9,8 +9,8 @@ import type {
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, "") ?? "";
 const DEFAULT_TIMEOUT_MS = 30_000;
-const COMPILE_TIMEOUT_MS = 60_000;
-const STREAM_IDLE_TIMEOUT_MS = 75_000;
+const COMPILE_TIMEOUT_MS = 90_000;
+const STREAM_IDLE_TIMEOUT_MS = 120_000;
 
 async function fetchWithTimeout(
   url: string,
@@ -208,8 +208,27 @@ export async function tailorResumeStream(params: {
   }
 }
 
+async function requestJsonWithRetry<T>(
+  path: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<T> {
+  try {
+    return await requestJson<T>(path, init, timeoutMs);
+  } catch (err) {
+    const isTransientFetchError =
+      err instanceof TypeError ||
+      (err instanceof Error && /failed to fetch|networkerror/i.test(err.message));
+    if (!isTransientFetchError) {
+      throw err;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    return requestJson<T>(path, init, timeoutMs);
+  }
+}
+
 export function recompileWorkingTex(workingTex: string): Promise<RecompileResponse> {
-  return requestJson<RecompileResponse>(
+  return requestJsonWithRetry<RecompileResponse>(
     "/api/recompile",
     {
       method: "POST",
@@ -221,7 +240,7 @@ export function recompileWorkingTex(workingTex: string): Promise<RecompileRespon
 }
 
 export function fitWorkingTexOnePage(workingTex: string): Promise<FitOnePageResponse> {
-  return requestJson<FitOnePageResponse>(
+  return requestJsonWithRetry<FitOnePageResponse>(
     "/api/fit-one-page",
     {
       method: "POST",
