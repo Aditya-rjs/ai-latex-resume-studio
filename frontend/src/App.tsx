@@ -346,12 +346,29 @@ export function App() {
     [clearRevealAnimation]
   );
 
+  const resetWorkingToBase = useCallback(
+    (persist: boolean = false) => {
+      if (!baseTex) return;
+      clearRevealAnimation();
+      setAiChangedLines([]);
+      setWorkingTex(baseTex);
+      writeLocal(LOCAL_WORKING_KEY, baseTex);
+      setIsDirtySinceCompile(false);
+      if (persist) {
+        void saveWorkingTex(baseTex).catch(() => {
+          // Non-fatal if offline; local editor state still reflects baseTex.
+        });
+      }
+    },
+    [baseTex, clearRevealAnimation]
+  );
+
   const handleTailor = async () => {
     if (!hasBaseTex) {
       setBaseModalOpen(true);
       return;
     }
-    clearRevealAnimation();
+    resetWorkingToBase(false);
     setIsTailoring(true);
     setTailorStage("compacting");
     setTailorError(null);
@@ -411,15 +428,7 @@ export function App() {
   };
 
   const handleResetToBase = () => {
-    if (!baseTex) return;
-    clearRevealAnimation();
-    setAiChangedLines([]);
-    setWorkingTex(baseTex);
-    writeLocal(LOCAL_WORKING_KEY, baseTex);
-    setIsDirtySinceCompile(true);
-    void saveWorkingTex(baseTex).catch(() => {
-      // Non-fatal if offline; local editor state still reflects baseTex.
-    });
+    resetWorkingToBase(true);
   };
 
   const handleDownloadPdf = () => {
@@ -470,7 +479,12 @@ export function App() {
             lastJdStats={lastJdStats}
             lastCompactedJd={lastCompactedJd}
             onJdTextChange={setJdText}
-            onJdFileChange={setJdFile}
+            onJdFileChange={(file) => {
+              setJdFile(file);
+              if (file && hasBaseTex) {
+                resetWorkingToBase(false);
+              }
+            }}
             onTailor={() => void handleTailor()}
           />
 
