@@ -101,6 +101,44 @@ def test_fit_latex_to_one_page_tightens_spacing_until_single_page(monkeypatch) -
     assert "\\raggedbottom" in fit.working_tex
 
 
+def test_fit_latex_to_one_page_uses_balanced_intermediate_level_before_10pt(
+    monkeypatch,
+) -> None:
+    from backend.compiler import CompileResult
+
+    calls = 0
+
+    def fake_compile(tex_source: str, tectonic_path: str = "tectonic", timeout_seconds: int = 45):
+        nonlocal calls
+        calls += 1
+        return CompileResult(
+            success=True,
+            pdf_bytes=b"%PDF-1.4\n%mock",
+            log="ok",
+            errors=[],
+            duration_ms=10,
+        )
+
+    def fake_count(pdf_bytes):
+        # Baseline and Level 1 stay 2p; Level 2 (11pt + 0.95 + 0.965 spread) fits on 1p
+        return 2 if calls <= 2 else 1
+
+    monkeypatch.setattr("backend.compiler.compile_latex_to_pdf", fake_compile)
+    monkeypatch.setattr("backend.compiler.count_pdf_pages", fake_count)
+
+    tex = (
+        "\\documentclass[a4paper,11pt]{article}\n"
+        "\\usepackage[scale=0.9]{geometry}\n"
+        "\\begin{document}\nHello\n\\end{document}"
+    )
+    fit = fit_latex_to_one_page(tex)
+    assert fit.adjusted is True
+    assert fit.page_count == 1
+    assert "11pt" in fit.working_tex
+    assert "scale=0.95" in fit.working_tex
+    assert "\\linespread{0.965}" in fit.working_tex
+
+
 def test_compile_success_with_mocked_tectonic(monkeypatch, tmp_path) -> None:
     fake_bin = tmp_path / "tectonic.exe"
     fake_bin.write_text("", encoding="utf-8")

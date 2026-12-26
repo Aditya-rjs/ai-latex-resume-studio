@@ -320,51 +320,65 @@ def _adjust_geometry(tex_source: str, target_scale: float, target_margin: str) -
 
 
 def _build_one_page_variants(tex_source: str) -> list[str]:
-    """Generate progressive, uniform-spacing variants to fit 1 page without uneven gaps."""
+    """Generate progressive, balanced variants to fit 1 page without bottom whitespace."""
     clean_tex = _strip_auto_fit_block(tex_source)
     has_enumitem = "\\usepackage" in clean_tex and "enumitem" in clean_tex
 
-    # Level 1: Expand geometry area slightly + \raggedbottom so original spacing ratios stay identical.
+    # Level 1: Expand geometry slightly + \raggedbottom (keeps exact 11pt font & spacing).
     v1 = _adjust_geometry(clean_tex, 0.935, "0.45in")
     v1 = _inject_before_begin_document(v1, ["\\raggedbottom"])
 
-    # Level 2: Wider geometry + uniform 10pt body font (keeps heading/bullet gaps proportional).
-    v2 = re.sub(
+    # Level 2: Slightly wider geometry + gentle 11pt leading trim (avoids dropping to 10pt).
+    v2 = _adjust_geometry(clean_tex, 0.95, "0.42in")
+    v2 = _inject_before_begin_document(
+        v2,
+        [
+            "\\raggedbottom",
+            "\\setlength{\\parskip}{2.5pt}",
+            "\\linespread{0.965}\\selectfont",
+        ],
+    )
+
+    # Level 3: Uniform 10pt with generous line spread so content fills down to the bottom margin.
+    base_10pt = re.sub(
         r"(\\documentclass\[[^\]]*\b)11pt([^\]]*\]\{)",
         r"\g<1>10pt\g<2>",
-        _adjust_geometry(clean_tex, 0.94, "0.42in"),
+        clean_tex,
         count=1,
     )
-    v2 = _inject_before_begin_document(v2, ["\\raggedbottom"])
+    v3 = _adjust_geometry(base_10pt, 0.91, "0.48in")
+    v3 = _inject_before_begin_document(
+        v3,
+        [
+            "\\raggedbottom",
+            "\\linespread{1.07}\\selectfont",
+        ],
+    )
 
-    # Level 3: Balanced list/section spacing with consistent topsep/itemsep/partopsep.
-    enum_l3 = (
+    # Level 4: Uniform 10pt with natural leading + wider geometry for denser resumes.
+    v4 = _adjust_geometry(base_10pt, 0.94, "0.42in")
+    v4 = _inject_before_begin_document(v4, ["\\raggedbottom"])
+
+    # Level 5: Compact fallback for very dense resumes.
+    enum_l5 = (
         "\\setlist[itemize]{itemsep=1.5pt,topsep=2pt,parsep=0pt,partopsep=0pt}"
         if has_enumitem
         else ""
     )
-    l3_lines = [
+    l5_lines = [
         "\\raggedbottom",
-        "\\setlength{\\parskip}{3pt}",
+        "\\setlength{\\parskip}{2.5pt}",
         "\\setlength{\\itemsep}{1.5pt}",
         "\\setlength{\\topsep}{2pt}",
         "\\setlength{\\partopsep}{0pt}",
+        "\\linespread{0.97}\\selectfont",
     ]
-    if enum_l3:
-        l3_lines.append(enum_l3)
-    v3 = _adjust_geometry(clean_tex, 0.95, "0.4in")
-    v3 = _inject_before_begin_document(v3, l3_lines)
+    if enum_l5:
+        l5_lines.append(enum_l5)
+    v5 = _adjust_geometry(base_10pt, 0.955, "0.38in")
+    v5 = _inject_before_begin_document(v5, l5_lines)
 
-    # Level 4: Compact fallback (10pt + scale 0.955 + balanced spacing) for dense resumes.
-    v4 = re.sub(
-        r"(\\documentclass\[[^\]]*\b)11pt([^\]]*\]\{)",
-        r"\g<1>10pt\g<2>",
-        _adjust_geometry(clean_tex, 0.955, "0.38in"),
-        count=1,
-    )
-    v4 = _inject_before_begin_document(v4, [*l3_lines, "\\linespread{0.97}\\selectfont"])
-
-    return [v1, v2, v3, v4]
+    return [v1, v2, v3, v4, v5]
 
 
 @dataclass(frozen=True)

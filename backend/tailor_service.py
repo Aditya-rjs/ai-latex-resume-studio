@@ -24,9 +24,10 @@ SYSTEM_INSTRUCTION = (
     "credentials, employers, or unsupported metrics, and avoid cliché buzzwords.\n"
     "4. Escape LaTeX specials (\\%, \\&, \\_, \\$, \\#) and keep all braces and "
     "environments strictly balanced.\n"
-    "5. Strict 1-Page Fit: Keep every rewritten bullet concise and within +/-10% of "
-    "the character count of its corresponding bullet in BASE_BODY, avoiding 1-3 word "
-    "orphan wrap lines so the compiled resume fits on 1 page without dropping ATS keywords."
+    "5. Strict 1-Page Fit: Keep every rewritten bullet no longer than its "
+    "original character count in BASE_BODY (at most the same number of lines, avoiding "
+    "1-3 word orphan wraps) so the tailored resume naturally fits cleanly on 1 full "
+    "page without overflowing or leaving empty whitespace."
 )
 
 _FENCE_START_RE = re.compile(r"^\s*```(?:latex|tex)?\s*\n?", re.IGNORECASE)
