@@ -9,8 +9,33 @@ import type {
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, "") ?? "";
 const DEFAULT_TIMEOUT_MS = 30_000;
+const TAILOR_TIMEOUT_MS = 105_000;
 const COMPILE_TIMEOUT_MS = 90_000;
-const STREAM_IDLE_TIMEOUT_MS = 120_000;
+const STREAM_IDLE_TIMEOUT_MS = 60_000;
+
+function isNetworkLikeError(err: unknown): boolean {
+  return (
+    err instanceof TypeError ||
+    (err instanceof Error &&
+      /network error|failed to fetch|networkerror|load failed|body stream|aborted|ended unexpectedly/i.test(
+        err.message
+      ))
+  );
+}
+
+function toReadableNetworkError(err: unknown): Error {
+  if (err instanceof DOMException && err.name === "AbortError") {
+    return new Error(
+      "Tailoring request timed out waiting for the server. Please retry."
+    );
+  }
+  if (isNetworkLikeError(err)) {
+    return new Error(
+      "Connection to the backend dropped while tailoring. Please retry."
+    );
+  }
+  return err instanceof Error ? err : new Error("Request failed.");
+}
 
 async function fetchWithTimeout(
   url: string,
@@ -103,8 +128,17 @@ export function tailorResume(params: {
       method: "POST",
       body: formData,
     },
-    60_000
+    TAILOR_TIMEOUT_MS
   );
+}
+
+class StreamSseError extends Error {
+  readonly isRetryableStreamFailure: boolean;
+
+  constructor(message: string, isRetryableStreamFailure: boolean) {
+    super(message);
+    this.isRetryableStreamFailure = isRetryableStreamFailure;
+  }
 }
 
 type StreamEvent =
@@ -113,7 +147,13 @@ type StreamEvent =
   | ({ type: "done" } & TailorResponse)
   | { type: "error"; detail: string };
 
-export async function tailorResumeStream(params: {
+function isRetryableBackendStreamError(detail: string): boolean {
+  return /gemini streaming call failed|continuation|timed out|connection|timeout/i.test(
+    detail
+  );
+}
+
+async function runTailorStreamOnce(params: {
   jdText: string;
   jdFile: File | null;
   modelId: string;
@@ -152,7 +192,7 @@ export async function tailorResumeStream(params: {
       } catch {
         // Ignore non-JSON body
       }
-      throw new Error(message);
+      throw new StreamSseError(message, response.status >= 500);
     }
 
     const reader = response.body.getReader();
@@ -182,7 +222,10 @@ export async function tailorResumeStream(params: {
             } else if (event.type === "delta") {
               params.onDelta?.(event.partial_tex);
             } else if (event.type === "error") {
-              throw new Error(event.detail);
+              throw new StreamSseError(
+                event.detail,
+                isRetryableBackendStreamError(event.detail)
+              );
             } else if (event.type === "done") {
               finalResult = event;
             }
@@ -193,18 +236,46 @@ export async function tailorResumeStream(params: {
     }
 
     if (!finalResult) {
-      throw new Error("Tailoring stream ended unexpectedly before completion.");
-    }
-    return finalResult;
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "AbortError") {
-      throw new Error(
-        "Tailoring request timed out waiting for the server. Please retry."
+      throw new StreamSseError(
+        "Tailoring stream ended unexpectedly before completion.",
+        true
       );
     }
-    throw err;
+    return finalResult;
   } finally {
     window.clearTimeout(idleTimer);
+  }
+}
+
+export async function tailorResumeStream(params: {
+  jdText: string;
+  jdFile: File | null;
+  modelId: string;
+  onStage?: (stage: "compacting" | "ai") => void;
+  onDelta?: (partialTex: string) => void;
+}): Promise<TailorResponse> {
+  try {
+    return await runTailorStreamOnce(params);
+  } catch (err) {
+    const canFallback =
+      (err instanceof StreamSseError && err.isRetryableStreamFailure) ||
+      (err instanceof DOMException && err.name === "AbortError") ||
+      isNetworkLikeError(err);
+
+    if (!canFallback) {
+      throw err instanceof Error ? err : new Error("Tailoring failed.");
+    }
+
+    params.onStage?.("ai");
+    try {
+      return await tailorResume({
+        jdText: params.jdText,
+        jdFile: params.jdFile,
+        modelId: params.modelId,
+      });
+    } catch (fallbackErr) {
+      throw toReadableNetworkError(fallbackErr);
+    }
   }
 }
 

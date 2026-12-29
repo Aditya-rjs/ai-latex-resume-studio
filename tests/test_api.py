@@ -276,3 +276,60 @@ def test_full_workflow_preserves_base_tex_and_separates_recompile(
     assert base64.b64decode(rec_data["pdf_base64"]).startswith(b"%PDF-1.4")
     assert ai_calls == 2  # Recompile never calls AI.
     assert get_base_ep()["base_tex"] == base_tex
+
+
+def test_tailor_stream_emits_keepalive_during_slow_ai_response(
+    monkeypatch, tmp_path
+) -> None:
+    import time
+    from backend.main import _iter_tailor_sse_events
+
+    app = create_app(_test_settings(tmp_path))
+    base_tex = "\\documentclass{article}\n\\begin{document}\nBase\n\\end{document}"
+
+    def slow_stream():
+        time.sleep(0.15)
+        yield SimpleNamespace(
+            event_type="step.delta",
+            delta=SimpleNamespace(type="text", text="\\begin{document}\nTailored\n\\end{document}"),
+        )
+        yield SimpleNamespace(
+            event_type="interaction.completed",
+            interaction=SimpleNamespace(
+                usage=SimpleNamespace(
+                    total_input_tokens=10,
+                    total_output_tokens=10,
+                    total_thought_tokens=0,
+                    total_tokens=20,
+                )
+            ),
+        )
+
+    class FakeInteractions:
+        def create(self, **kwargs):
+            return slow_stream()
+
+    class FakeGenAIClient:
+        def __init__(self, api_key: str):
+            self.interactions = FakeInteractions()
+
+    monkeypatch.setattr("backend.tailor_service.genai.Client", FakeGenAIClient)
+
+    chunks = [
+        chunk.decode("utf-8")
+        for chunk in _iter_tailor_sse_events(
+            base_tex=base_tex,
+            jd_text="Python FastAPI engineer",
+            file_bytes=None,
+            filename=None,
+            model_id="gemini-4-hydrogen",
+            storage=app.state.storage,
+            settings=app.state.settings,
+            keepalive_interval_s=0.03,
+        )
+    ]
+    assert ": keepalive\n\n" in chunks
+    joined = "".join(chunks)
+    assert '"type": "stage"' in joined
+    assert '"type": "delta"' in joined
+    assert '"type": "done"' in joined

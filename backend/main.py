@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import json
+import queue
+import threading
 from typing import Any, Iterator, Optional
 
 from fastapi import FastAPI, HTTPException, Request, UploadFile
@@ -50,62 +52,99 @@ def _iter_tailor_sse_events(
     model_id: str,
     storage: Storage,
     settings: Settings,
+    keepalive_interval_s: float = 5.0,
 ) -> Iterator[bytes]:
-    """Yield SSE-formatted byte chunks for /api/tailor-stream."""
+    """Yield SSE-formatted byte chunks for /api/tailor-stream with periodic keepalives."""
 
     def emit(payload: dict[str, Any]) -> bytes:
         return f"data: {json.dumps(payload)}\n\n".encode("utf-8")
 
-    try:
-        yield emit({"type": "stage", "stage": "compacting"})
-        compacted = parse_and_compact_jd(
-            jd_text=jd_text,
-            file_bytes=file_bytes,
-            filename=filename,
-            max_chars=settings.jd_max_compacted_chars,
-            storage=storage,
-            api_key=settings.gemini_api_key,
-        )
-        yield emit({"type": "stage", "stage": "ai"})
+    event_queue: queue.Queue[Optional[bytes]] = queue.Queue()
+    client_disconnected = threading.Event()
 
-        for event in tailor_resume_stream(
-            base_tex=base_tex,
-            compacted_jd=compacted.text,
-            model_id=model_id,
-            storage=storage,
-            settings=settings,
-        ):
-            if event.event_type == "delta":
-                yield emit({"type": "delta", "partial_tex": event.partial_tex})
-            elif event.event_type == "done" and event.result is not None:
-                res = event.result
-                yield emit(
-                    {
-                        "type": "done",
-                        "working_tex": res.working_tex,
-                        "model_id": res.model_id,
-                        "cache_hash": res.cache_hash,
-                        "cached": res.cached,
-                        "usage": {
-                            "input_tokens": res.usage.input_tokens,
-                            "output_tokens": res.usage.output_tokens,
-                            "thought_tokens": res.usage.thought_tokens,
-                            "total_tokens": res.usage.total_tokens,
-                        },
-                        "jd_stats": {
-                            "source_type": compacted.source_type,
-                            "original_chars": compacted.original_chars,
-                            "compacted_chars": compacted.compacted_chars,
-                            "reduction_pct": compacted.reduction_pct,
-                            "image_cache_hit": compacted.image_cache_hit,
-                        },
-                        "compacted_jd": compacted.text,
-                    }
-                )
-    except (JDParseError, TailorServiceError) as exc:
-        yield emit({"type": "error", "detail": str(exc)})
-    except Exception as exc:
-        yield emit({"type": "error", "detail": f"Tailoring failed: {exc}"})
+    def _produce() -> None:
+        try:
+            event_queue.put(emit({"type": "stage", "stage": "compacting"}))
+            compacted = parse_and_compact_jd(
+                jd_text=jd_text,
+                file_bytes=file_bytes,
+                filename=filename,
+                max_chars=settings.jd_max_compacted_chars,
+                storage=storage,
+                api_key=settings.gemini_api_key,
+            )
+            if client_disconnected.is_set():
+                return
+            event_queue.put(emit({"type": "stage", "stage": "ai"}))
+
+            for event in tailor_resume_stream(
+                base_tex=base_tex,
+                compacted_jd=compacted.text,
+                model_id=model_id,
+                storage=storage,
+                settings=settings,
+            ):
+                if event.event_type == "delta":
+                    if not client_disconnected.is_set():
+                        event_queue.put(
+                            emit({"type": "delta", "partial_tex": event.partial_tex})
+                        )
+                elif event.event_type == "done" and event.result is not None:
+                    res = event.result
+                    if not client_disconnected.is_set():
+                        event_queue.put(
+                            emit(
+                                {
+                                    "type": "done",
+                                    "working_tex": res.working_tex,
+                                    "model_id": res.model_id,
+                                    "cache_hash": res.cache_hash,
+                                    "cached": res.cached,
+                                    "usage": {
+                                        "input_tokens": res.usage.input_tokens,
+                                        "output_tokens": res.usage.output_tokens,
+                                        "thought_tokens": res.usage.thought_tokens,
+                                        "total_tokens": res.usage.total_tokens,
+                                    },
+                                    "jd_stats": {
+                                        "source_type": compacted.source_type,
+                                        "original_chars": compacted.original_chars,
+                                        "compacted_chars": compacted.compacted_chars,
+                                        "reduction_pct": compacted.reduction_pct,
+                                        "image_cache_hit": compacted.image_cache_hit,
+                                    },
+                                    "compacted_jd": compacted.text,
+                                }
+                            )
+                        )
+        except (JDParseError, TailorServiceError) as exc:
+            if not client_disconnected.is_set():
+                event_queue.put(emit({"type": "error", "detail": str(exc)}))
+        except Exception as exc:
+            if not client_disconnected.is_set():
+                event_queue.put(emit({"type": "error", "detail": f"Tailoring failed: {exc}"}))
+        finally:
+            event_queue.put(None)
+
+    worker = threading.Thread(
+        target=_produce,
+        name="tailor-sse-producer",
+        daemon=True,
+    )
+    worker.start()
+
+    try:
+        while True:
+            try:
+                chunk = event_queue.get(timeout=keepalive_interval_s)
+            except queue.Empty:
+                yield b": keepalive\n\n"
+                continue
+            if chunk is None:
+                break
+            yield chunk
+    finally:
+        client_disconnected.set()
 
 
 def create_app(settings_override: Optional[Settings] = None) -> FastAPI:
