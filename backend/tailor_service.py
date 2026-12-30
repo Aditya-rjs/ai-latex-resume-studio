@@ -189,6 +189,20 @@ def _prepare_tailor_inputs(
     return selected_model, cache_hash, None
 
 
+def _build_genai_client(
+    api_key: str,
+    client_factory: Optional[Callable[[str], genai.Client]] = None,
+) -> genai.Client:
+    if client_factory is not None:
+        return client_factory(api_key)
+    # Disable the SDK's default 5-attempt (up to 450s) retry storm on stalled streams/timeouts;
+    # the frontend explicitly handles bounded fallback to /api/tailor.
+    return genai.Client(
+        api_key=api_key,
+        http_options={"retry_options": {"attempts": 1}},
+    )
+
+
 def _build_generation_config(selected_model: str, settings: Settings) -> dict[str, object]:
     generation_config: dict[str, object] = {
         "thinking_level": settings.thinking_level,
@@ -219,11 +233,7 @@ def tailor_resume(
     if cached_result is not None:
         return cached_result
 
-    client = (
-        client_factory(settings.gemini_api_key)
-        if client_factory
-        else genai.Client(api_key=settings.gemini_api_key)
-    )
+    client = _build_genai_client(settings.gemini_api_key, client_factory)
 
     preamble, body = split_latex_preamble(base_tex)
     user_prompt = f"BASE_BODY:\n{body}\n\nCOMPACTED_JD:\n{compacted_jd}"
@@ -235,7 +245,7 @@ def tailor_resume(
             input=user_prompt,
             generation_config=_build_generation_config(selected_model, settings),
             store=False,
-            timeout=90.0,
+            timeout=75.0,
         )
     except Exception as exc:
         raise TailorServiceError(f"Gemini API call failed: {exc}") from exc
@@ -287,11 +297,7 @@ def tailor_resume_stream(
         )
         return
 
-    client = (
-        client_factory(settings.gemini_api_key)
-        if client_factory
-        else genai.Client(api_key=settings.gemini_api_key)
-    )
+    client = _build_genai_client(settings.gemini_api_key, client_factory)
 
     preamble, body = split_latex_preamble(base_tex)
     user_prompt = f"BASE_BODY:\n{body}\n\nCOMPACTED_JD:\n{compacted_jd}"
@@ -306,7 +312,7 @@ def tailor_resume_stream(
             generation_config=_build_generation_config(selected_model, settings),
             store=False,
             stream=True,
-            timeout=90.0,
+            timeout=50.0,
         )
         for event in stream:
             ev_type = getattr(event, "event_type", None)

@@ -6,6 +6,7 @@ import base64
 import json
 import queue
 import threading
+import time
 from typing import Any, Iterator, Optional
 
 from fastapi import FastAPI, HTTPException, Request, UploadFile
@@ -53,8 +54,9 @@ def _iter_tailor_sse_events(
     storage: Storage,
     settings: Settings,
     keepalive_interval_s: float = 5.0,
+    max_wait_s: float = 65.0,
 ) -> Iterator[bytes]:
-    """Yield SSE-formatted byte chunks for /api/tailor-stream with periodic keepalives."""
+    """Yield SSE-formatted byte chunks for /api/tailor-stream with bounded keepalives."""
 
     def emit(payload: dict[str, Any]) -> bytes:
         return f"data: {json.dumps(payload)}\n\n".encode("utf-8")
@@ -133,11 +135,29 @@ def _iter_tailor_sse_events(
     )
     worker.start()
 
+    deadline = time.monotonic() + max_wait_s
     try:
         while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                yield emit(
+                    {
+                        "type": "error",
+                        "detail": "Gemini streaming call timed out waiting for output.",
+                    }
+                )
+                break
             try:
-                chunk = event_queue.get(timeout=keepalive_interval_s)
+                chunk = event_queue.get(timeout=min(keepalive_interval_s, remaining))
             except queue.Empty:
+                if time.monotonic() >= deadline:
+                    yield emit(
+                        {
+                            "type": "error",
+                            "detail": "Gemini streaming call timed out waiting for output.",
+                        }
+                    )
+                    break
                 yield b": keepalive\n\n"
                 continue
             if chunk is None:

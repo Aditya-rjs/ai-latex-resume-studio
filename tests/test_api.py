@@ -88,7 +88,7 @@ def test_tailor_stream_returns_sse_headers_and_events(monkeypatch, tmp_path) -> 
 
     class FakeInteractions:
         def create(self, **kwargs):
-            assert kwargs["timeout"] == 90.0
+            assert kwargs["timeout"] == 50.0
             assert kwargs["stream"] is True
             return iter(
                 [
@@ -111,7 +111,8 @@ def test_tailor_stream_returns_sse_headers_and_events(monkeypatch, tmp_path) -> 
             )
 
     class FakeGenAIClient:
-        def __init__(self, api_key: str):
+        def __init__(self, api_key: str, **kwargs):
+            assert kwargs["http_options"]["retry_options"]["attempts"] == 1
             self.interactions = FakeInteractions()
 
     monkeypatch.setattr("backend.tailor_service.genai.Client", FakeGenAIClient)
@@ -202,7 +203,8 @@ def test_full_workflow_preserves_base_tex_and_separates_recompile(
             )
 
     class FakeGenAIClient:
-        def __init__(self, api_key: str):
+        def __init__(self, api_key: str, **kwargs):
+            assert kwargs["http_options"]["retry_options"]["attempts"] == 1
             self.interactions = FakeInteractions()
 
     monkeypatch.setattr("backend.tailor_service.genai.Client", FakeGenAIClient)
@@ -310,7 +312,8 @@ def test_tailor_stream_emits_keepalive_during_slow_ai_response(
             return slow_stream()
 
     class FakeGenAIClient:
-        def __init__(self, api_key: str):
+        def __init__(self, api_key: str, **kwargs):
+            assert kwargs["http_options"]["retry_options"]["attempts"] == 1
             self.interactions = FakeInteractions()
 
     monkeypatch.setattr("backend.tailor_service.genai.Client", FakeGenAIClient)
@@ -333,3 +336,52 @@ def test_tailor_stream_emits_keepalive_during_slow_ai_response(
     assert '"type": "stage"' in joined
     assert '"type": "delta"' in joined
     assert '"type": "done"' in joined
+
+
+def test_tailor_stream_enforces_max_wait_deadline(monkeypatch, tmp_path) -> None:
+    import threading
+    from backend.main import _iter_tailor_sse_events
+
+    app = create_app(_test_settings(tmp_path))
+    base_tex = "\\documentclass{article}\n\\begin{document}\nBase\n\\end{document}"
+    release = threading.Event()
+
+    def stalled_stream():
+        release.wait(timeout=2.0)
+        yield SimpleNamespace(
+            event_type="step.delta",
+            delta=SimpleNamespace(type="text", text="\\begin{document}\nLate\n\\end{document}"),
+        )
+
+    class FakeInteractions:
+        def create(self, **kwargs):
+            return stalled_stream()
+
+    class FakeGenAIClient:
+        def __init__(self, api_key: str, **kwargs):
+            assert kwargs["http_options"]["retry_options"]["attempts"] == 1
+            self.interactions = FakeInteractions()
+
+    monkeypatch.setattr("backend.tailor_service.genai.Client", FakeGenAIClient)
+
+    try:
+        chunks = [
+            chunk.decode("utf-8")
+            for chunk in _iter_tailor_sse_events(
+                base_tex=base_tex,
+                jd_text="Python FastAPI engineer",
+                file_bytes=None,
+                filename=None,
+                model_id="gemini-4-hydrogen",
+                storage=app.state.storage,
+                settings=app.state.settings,
+                keepalive_interval_s=0.02,
+                max_wait_s=0.08,
+            )
+        ]
+    finally:
+        release.set()
+
+    joined = "".join(chunks)
+    assert '"type": "error"' in joined
+    assert "timed out" in joined

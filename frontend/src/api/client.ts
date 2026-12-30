@@ -9,9 +9,9 @@ import type {
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, "") ?? "";
 const DEFAULT_TIMEOUT_MS = 30_000;
-const TAILOR_TIMEOUT_MS = 105_000;
+const TAILOR_TIMEOUT_MS = 85_000;
 const COMPILE_TIMEOUT_MS = 90_000;
-const STREAM_IDLE_TIMEOUT_MS = 60_000;
+const STREAM_IDLE_TIMEOUT_MS = 55_000;
 
 function isNetworkLikeError(err: unknown): boolean {
   return (
@@ -203,7 +203,6 @@ async function runTailorStreamOnce(params: {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      resetIdleTimer();
       buffer += decoder.decode(value, { stream: true });
 
       let nlIdx = buffer.indexOf("\n");
@@ -217,6 +216,8 @@ async function runTailorStreamOnce(params: {
             : rawLine;
           if (jsonText) {
             const event = JSON.parse(jsonText) as StreamEvent;
+            // Only real progress events reset the stall timer; SSE ": keepalive" comments must not mask a hung Gemini call.
+            resetIdleTimer();
             if (event.type === "stage") {
               params.onStage?.(event.stage);
             } else if (event.type === "delta") {
