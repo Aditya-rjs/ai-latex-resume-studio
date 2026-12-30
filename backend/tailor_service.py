@@ -69,8 +69,14 @@ class TailorStreamEvent:
 
 
 def _supports_sampling_temperature(model_id: str) -> bool:
-    """Gemini 4 and 3.6+ deprecate temperature/top_p/top_k in favor of thinking_level."""
-    modern_prefixes = ("gemini-4-", "gemini-3.6-", "gemini-3.7-", "gemini-3.8-")
+    """Gemini Helium, 4, and 3.6+ deprecate temperature/top_p/top_k in favor of thinking_level."""
+    modern_prefixes = (
+        "gemini-helium",
+        "gemini-4-",
+        "gemini-3.6-",
+        "gemini-3.7-",
+        "gemini-3.8-",
+    )
     return not model_id.startswith(modern_prefixes)
 
 

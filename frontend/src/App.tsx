@@ -19,9 +19,14 @@ import { computeChangedLineNumbers } from "./utils/lineDiff";
 
 const FALLBACK_MODELS: ModelOption[] = [
   {
+    id: "gemini-helium",
+    label: "Gemini Helium (Balanced Default)",
+    description: "Fast, token-efficient balanced default.",
+  },
+  {
     id: "gemini-4-hydrogen",
-    label: "Gemini 4 Hydrogen (Balanced Default)",
-    description: "Fast, balanced frontier intelligence.",
+    label: "Gemini 4 Hydrogen (Balanced · 2nd Default)",
+    description: "Balanced Gemini 4 secondary default.",
   },
   {
     id: "gemini-3.8-flash",
@@ -78,7 +83,7 @@ export function App() {
   const [isDirtySinceCompile, setIsDirtySinceCompile] = useState(false);
 
   const [models, setModels] = useState<ModelOption[]>(FALLBACK_MODELS);
-  const [selectedModel, setSelectedModel] = useState("gemini-4-hydrogen");
+  const [selectedModel, setSelectedModel] = useState("gemini-helium");
   const [tectonicAvailable, setTectonicAvailable] = useState<boolean | null>(null);
   const [geminiConfigured, setGeminiConfigured] = useState<boolean | null>(null);
 

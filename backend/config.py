@@ -13,9 +13,14 @@ load_dotenv()
 
 SUPPORTED_MODELS: Tuple[dict[str, str], ...] = (
     {
+        "id": "gemini-helium",
+        "label": "Gemini Helium (Balanced Default)",
+        "description": "Fast, token-efficient balanced default for crisp LaTeX tailoring.",
+    },
+    {
         "id": "gemini-4-hydrogen",
-        "label": "Gemini 4 Hydrogen (Balanced Default)",
-        "description": "Fast, balanced frontier intelligence for reliable LaTeX tailoring.",
+        "label": "Gemini 4 Hydrogen (Balanced · 2nd Default)",
+        "description": "Balanced Gemini 4 intelligence as secondary default.",
     },
     {
         "id": "gemini-3.8-flash",
@@ -55,9 +60,9 @@ class Settings:
 def get_settings() -> Settings:
     """Build settings from environment variables with safe defaults."""
     api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
-    default_model = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen").strip()
+    default_model = os.getenv("GEMINI_MODEL", "gemini-helium").strip()
     if default_model not in ALLOWED_MODEL_IDS:
-        default_model = "gemini-4-hydrogen"
+        default_model = "gemini-helium"
 
     thinking_level = os.getenv("GEMINI_THINKING_LEVEL", "low").strip().lower()
     if thinking_level not in {"low", "medium", "high"}:

@@ -21,7 +21,7 @@ from backend.main import (
 def _test_settings(tmp_path) -> Settings:
     return Settings(
         gemini_api_key="test-key",
-        default_model="gemini-4-hydrogen",
+        default_model="gemini-helium",
         thinking_level="low",
         max_output_tokens=4096,
         temperature=0.15,
@@ -166,7 +166,13 @@ def test_full_workflow_preserves_base_tex_and_separates_recompile(
 
     # 1. Root & health check + empty base_tex check
     assert root_ep()["health"] == "/api/health"
-    assert health_ep()["status"] == "ok"
+    health = health_ep()
+    assert health["status"] == "ok"
+    assert health["default_model"] == "gemini-helium"
+    assert [m["id"] for m in health["models"][:2]] == [
+        "gemini-helium",
+        "gemini-4-hydrogen",
+    ]
     assert get_base_ep()["has_base_tex"] is False
     with pytest.raises(HTTPException) as exc_info:
         _run_coro_sync(

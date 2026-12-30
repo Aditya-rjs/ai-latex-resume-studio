@@ -16,7 +16,7 @@ from backend.tailor_service import (
 def _make_settings(tmp_path, api_key: str = "fake-key") -> Settings:
     return Settings(
         gemini_api_key=api_key,
-        default_model="gemini-4-hydrogen",
+        default_model="gemini-helium",
         thinking_level="low",
         max_output_tokens=4096,
         temperature=0.15,
@@ -67,7 +67,7 @@ def test_tailor_resume_caches_by_hash_and_saves_tokens(tmp_path) -> None:
     first = tailor_resume(
         base_tex=base_tex,
         compacted_jd="Need FastAPI and Python",
-        model_id="gemini-4-hydrogen",
+        model_id="gemini-helium",
         storage=storage,
         settings=settings,
         client_factory=FakeClient,
@@ -75,7 +75,7 @@ def test_tailor_resume_caches_by_hash_and_saves_tokens(tmp_path) -> None:
     second = tailor_resume(
         base_tex=base_tex,
         compacted_jd="Need FastAPI and Python",
-        model_id="gemini-4-hydrogen",
+        model_id="gemini-helium",
         storage=storage,
         settings=settings,
         client_factory=FakeClient,
